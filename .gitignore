@@ -6,4 +6,7 @@ __pycache__/
 fact_sheets/*.sqlite*
 fact_sheets/*.pdf
 !fact_sheets/.gitkeep
+data/*.sqlite
+data/*.sqlite3
+!data/.gitkeep
 

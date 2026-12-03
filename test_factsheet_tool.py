@@ -90,6 +90,14 @@ class FactSheetToolTests(unittest.TestCase):
         self.assertTrue(cached["cache_hit"])
         self.assertEqual(result["version_id"], cached["version_id"])
 
+    def test_sqlite_record_is_passed_to_the_drafter(self):
+        with patch.object(tool, "call_model", return_value=self.content) as drafter:
+            result = tool.generate("FOP", None, None)
+        context = drafter.call_args[0][3]
+        self.assertEqual(context["disease_id"], "ORPHA:337")
+        self.assertEqual(context["record"]["inheritance"], "Autosomal dominant")
+        self.assertEqual(result["database_context"]["disease_id"], "ORPHA:337")
+
     def test_unmatched_disease_requires_rag_sources(self):
         with self.assertRaises(ValueError):
             tool.generate("Not In Database", None, self.content)

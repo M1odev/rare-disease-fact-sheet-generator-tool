@@ -27,6 +27,8 @@ from reportlab.pdfgen.canvas import Canvas
 ROOT = Path(__file__).resolve().parent
 SHEET_DIR = Path(os.environ.get("FACTSHEET_DIR", ROOT / "fact_sheets")).resolve()
 DB_PATH = Path(os.environ.get("FACTSHEET_DB", SHEET_DIR / "index.sqlite3")).resolve()
+DISEASE_DB_PATH = Path(os.environ.get("FACTSHEET_DISEASE_DB", ROOT / "data" / "rare_disease_db.sqlite")).resolve()
+DISEASE_DB_REPO_URL = "https://github.com/M1odev/share_v0"
 SECTIONS = ("At a glance", "Common features", "Diagnosis", "Care and support")
 MAX_SOURCES = 12
 MAX_SOURCE_CHARS = 4000
@@ -99,8 +101,12 @@ def db() -> sqlite3.Connection:
         version INTEGER NOT NULL, pdf_name TEXT NOT NULL, content_json TEXT NOT NULL,
         sources_json TEXT NOT NULL, instructions TEXT NOT NULL DEFAULT '',
         state TEXT NOT NULL DEFAULT 'ready', human_reviewed INTEGER NOT NULL DEFAULT 0,
-        reviewer TEXT, created_at TEXT NOT NULL, reviewed_at TEXT
+        reviewer TEXT, created_at TEXT NOT NULL, reviewed_at TEXT,
+        database_context_json TEXT NOT NULL DEFAULT '{}'
     )""")
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(sheets)")}
+    if "database_context_json" not in columns:
+        conn.execute("ALTER TABLE sheets ADD COLUMN database_context_json TEXT NOT NULL DEFAULT '{}'")
     conn.execute("CREATE INDEX IF NOT EXISTS sheets_by_slug ON sheets(slug, version DESC)")
     conn.execute("""CREATE TABLE IF NOT EXISTS sheet_aliases(
         alias_slug TEXT PRIMARY KEY, slug TEXT NOT NULL
@@ -119,10 +125,66 @@ def public_row(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
     item = dict(row)
     item["sources"] = json.loads(item.pop("sources_json"))
     item["content"] = json.loads(item.pop("content_json"))
+    item["database_context"] = json.loads(item.pop("database_context_json", "{}"))
     item["human_reviewed"] = bool(item["human_reviewed"])
     item["pdf_url"] = f"/api/sheets/{item['slug']}/pdf/{item['version_id']}"
     item["review_url"] = f"/review/{item['slug']}"
     return item
+
+
+def lookup_disease(disease: str) -> tuple[dict[str, Any] | None, list[str]]:
+    """Read one exact disease record and its useful linked facts from the source DB."""
+    if not DISEASE_DB_PATH.is_file():
+        return None, []
+    conn = sqlite3.connect(f"file:{DISEASE_DB_PATH}?mode=ro", uri=True, timeout=10)
+    conn.row_factory = sqlite3.Row
+    try:
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if not {"disease", "disease_synonym"}.issubset(tables):
+            return None, []
+        term = disease.strip()
+        rows = conn.execute("SELECT * FROM disease WHERE lower(name)=lower(?) OR lower(disease_id)=lower(?)", (term, term)).fetchall()
+        if not rows:
+            rows = conn.execute("SELECT d.* FROM disease_synonym s JOIN disease d USING(disease_id) WHERE lower(s.synonym)=lower(?)", (term,)).fetchall()
+        unique = {r["disease_id"]: r for r in rows}
+        if len(unique) > 1:
+            raise ValueError("Disease name is ambiguous in the compendium: " + ", ".join(r["name"] for r in unique.values()))
+        if not unique:
+            return None, []
+        record = next(iter(unique.values()))
+        disease_id = record["disease_id"]
+        synonyms = [r[0] for r in conn.execute("SELECT synonym FROM disease_synonym WHERE disease_id=? AND synonym IS NOT NULL ORDER BY synonym LIMIT 40", (disease_id,))]
+        genes = [dict(r) for r in conn.execute("SELECT gene_symbol,gene_name,association,status,hgnc,omim_gene FROM disease_gene WHERE disease_id=? ORDER BY gene_symbol LIMIT 25", (disease_id,))] if "disease_gene" in tables else []
+        organizations = [dict(r) for r in conn.execute("SELECT o.org_name,o.url,o.country,o.scope,o.note FROM advocacy_link l JOIN advocacy_org o USING(org_id) WHERE l.disease_id=? ORDER BY o.org_name LIMIT 12", (disease_id,))] if {"advocacy_link", "advocacy_org"}.issubset(tables) else []
+        trials = [dict(r) for r in conn.execute("SELECT t.nct_id,t.brief_title,t.phases,t.overall_status,t.start_date,t.completion_date,t.is_ongoing FROM trial_disease td JOIN trial t USING(nct_id) WHERE td.disease_id=? ORDER BY CAST(COALESCE(t.is_ongoing,'0') AS INTEGER) DESC,t.start_date DESC LIMIT 12", (disease_id,))] if {"trial_disease", "trial"}.issubset(tables) else []
+        urls = []
+        for field in ("orphanet_url", "gard_url", "pubmed_url", "pubmed_search_url", "ctgov_search_url"):
+            value = record[field] if field in record.keys() else None
+            if value and str(value).startswith(("https://", "http://")):
+                urls.append({"title": field.replace("_", " ").title(), "url": value})
+        for org in organizations:
+            if org.get("url") and str(org["url"]).startswith(("https://", "http://")):
+                urls.append({"title": str(org.get("org_name") or "Advocacy organization"), "url": org["url"]})
+        context = {
+            "database": "Rare Disease Compendium (source project SQLite database)",
+            "disease_id": disease_id,
+            "canonical_name": record["name"],
+            "record": {k: v for k, v in dict(record).items() if v not in (None, "")},
+            "synonyms": synonyms,
+            "genes": genes,
+            "advocacy_organizations": organizations,
+            "clinical_trials": trials,
+        }
+        sources = [{"title": "Rare Disease Compendium database record", "url": DISEASE_DB_REPO_URL,
+                    "excerpt": f"Curated database record {disease_id} for {record['name']}. See linked source references for field-level background."}]
+        seen_urls = {DISEASE_DB_REPO_URL}
+        for item in urls:
+            if item["url"] not in seen_urls:
+                sources.append({**item, "excerpt": f"Reference URL recorded in the compendium for {record['name']}."})
+                seen_urls.add(item["url"])
+        return context, sources[:MAX_SOURCES]
+    finally:
+        conn.close()
 
 
 def latest(slug: str) -> dict[str, Any] | None:
@@ -132,7 +194,8 @@ def latest(slug: str) -> dict[str, Any] | None:
     return public_row(row) if row else None
 
 
-def call_model(disease: str, sources: list[dict[str, str]], instructions: str = "") -> dict[str, str]:
+def call_model(disease: str, sources: list[dict[str, str]], instructions: str = "",
+               database_context: dict[str, Any] | None = None) -> dict[str, str]:
     api_key = os.environ.get("API_KEY", "").strip()
     if not api_key:
         raise RuntimeError("No content was supplied and API_KEY is not configured.")
@@ -141,10 +204,11 @@ def call_model(disease: str, sources: list[dict[str, str]], instructions: str = 
     prompt = {
         "disease": disease,
         "retrieved_sources": sources,
+        "curated_disease_database_record": database_context or {},
         "revision_instructions": instructions,
         "sections": list(SECTIONS),
         "constraints": [
-            "Use only the supplied source excerpts. Do not use outside knowledge or infer missing details.",
+            "Use only the supplied source excerpts and curated disease database record. Do not use outside knowledge or infer missing details.",
             "If a section is not supported, say that the supplied sources do not describe it.",
             "Use plain language suitable for a general audience; this is educational material, not medical advice.",
             "Be concise: 1 to 3 short sentences or 2 to 4 bullets per section.",
@@ -327,10 +391,15 @@ def generate(disease: str, sources: list[dict[str, str]], content: dict[str, str
     disease = disease.strip()[:160]
     if not disease:
         raise ValueError("disease is required.")
-    requested_slug = slugify(disease)
-    alias_slugs = {requested_slug}
     if aliases is not None and (not isinstance(aliases, list) or len(aliases) > 20):
         raise ValueError("aliases must be a list of at most 20 names.")
+    requested_disease = disease
+    database_context, database_sources = lookup_disease(disease)
+    if database_context:
+        disease = database_context["canonical_name"]
+        aliases = list(aliases or []) + database_context["synonyms"] + [requested_disease]
+    requested_slug = slugify(disease)
+    alias_slugs = {requested_slug}
     for alias in aliases or []:
         if not str(alias).strip():
             continue
@@ -360,8 +429,15 @@ def generate(disease: str, sources: list[dict[str, str]], content: dict[str, str
             cached["cache_hit"] = True
             return cached
     conn.close()
-    sources = normalize_sources(sources)
-    content = normalize_content(content) if content is not None else call_model(disease, sources, instructions)
+    if sources is None:
+        sources = []
+    if not isinstance(sources, list):
+        raise ValueError("sources must be a list of retrieved source objects.")
+    if database_context:
+        sources = normalize_sources([*database_sources, *sources])
+    else:
+        sources = normalize_sources(sources)
+    content = normalize_content(content) if content is not None else call_model(disease, sources, instructions, database_context)
     conn = db()
     mapped = conn.execute("SELECT slug FROM sheet_aliases WHERE alias_slug=?", (requested_slug,)).fetchone()
     slug = mapped["slug"] if mapped else requested_slug
@@ -370,9 +446,9 @@ def generate(disease: str, sources: list[dict[str, str]], content: dict[str, str
     filename = f"{slug}-v{version}-{version_id[:8]}.pdf"
     path = SHEET_DIR / filename
     render_pdf(disease, content, sources, path)
-    conn.execute("INSERT INTO sheets(version_id,disease_name,slug,version,pdf_name,content_json,sources_json,instructions,state,human_reviewed,created_at) VALUES(?,?,?,?,?,?,?,?, 'ready',0,?)",
+    conn.execute("INSERT INTO sheets(version_id,disease_name,slug,version,pdf_name,content_json,sources_json,instructions,state,human_reviewed,created_at,database_context_json) VALUES(?,?,?,?,?,?,?,?, 'ready',0,?,?)",
                  (version_id, disease, slug, version, filename, json.dumps(content, ensure_ascii=False),
-                  json.dumps(sources, ensure_ascii=False), instructions, now()))
+                  json.dumps(sources, ensure_ascii=False), instructions, now(), json.dumps(database_context or {}, ensure_ascii=False)))
     for alias_slug in alias_slugs:
         existing = conn.execute("SELECT slug FROM sheet_aliases WHERE alias_slug=?", (alias_slug,)).fetchone()
         if existing and existing["slug"] != slug:

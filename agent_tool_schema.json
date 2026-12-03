@@ -2,7 +2,7 @@
   "type": "function",
   "function": {
     "name": "generate_rare_disease_fact_sheet",
-    "description": "Return the existing cached fact sheet for a disease, or create a source-grounded PDF and provide a human review link. Include retrieved source excerpts for new diseases. Every newly generated version requires human review.",
+    "description": "Return the existing cached fact sheet for a disease, or create a source-grounded PDF and provide a human review link. Disease details are looked up in the local Rare Disease Compendium SQLite database when available; include retrieved RAG excerpts as supporting context. Every newly generated version requires human review.",
     "strict": false,
     "parameters": {
       "type": "object",
@@ -13,7 +13,7 @@
         },
         "sources": {
           "type": "array",
-          "description": "Retrieved RAG sources supporting the fact sheet. Required when the disease is not already cached.",
+          "description": "Optional retrieved RAG sources supporting the fact sheet. The local disease database is used automatically when it contains an exact name or synonym match; otherwise provide excerpts for drafting.",
           "items": {
             "type": "object",
             "properties": {

@@ -102,6 +102,9 @@ def db() -> sqlite3.Connection:
         reviewer TEXT, created_at TEXT NOT NULL, reviewed_at TEXT
     )""")
     conn.execute("CREATE INDEX IF NOT EXISTS sheets_by_slug ON sheets(slug, version DESC)")
+    conn.execute("""CREATE TABLE IF NOT EXISTS sheet_aliases(
+        alias_slug TEXT PRIMARY KEY, slug TEXT NOT NULL
+    )""")
     return conn
 
 
@@ -319,21 +322,47 @@ def render_pdf(disease: str, content: dict[str, str], sources: list[dict[str, st
 
 
 def generate(disease: str, sources: list[dict[str, str]], content: dict[str, str] | None = None,
-             instructions: str = "", force: bool = False) -> dict[str, Any]:
+             instructions: str = "", force: bool = False,
+             aliases: list[str] | None = None) -> dict[str, Any]:
     disease = disease.strip()[:160]
     if not disease:
         raise ValueError("disease is required.")
-    slug = slugify(disease)
+    requested_slug = slugify(disease)
+    alias_slugs = {requested_slug}
+    for alias in aliases or []:
+        if not str(alias).strip():
+            continue
+        alias_slugs.add(slugify(str(alias)[:160]))
     if len(instructions) > MAX_INSTRUCTIONS:
         raise ValueError(f"Instructions must be {MAX_INSTRUCTIONS} characters or fewer.")
+    conn = db()
+    mapped = conn.execute("SELECT slug FROM sheet_aliases WHERE alias_slug=?", (requested_slug,)).fetchone()
+    slug = mapped["slug"] if mapped else requested_slug
+    if mapped and force:
+        canonical = conn.execute("SELECT disease_name FROM sheets WHERE slug=? ORDER BY version DESC LIMIT 1", (slug,)).fetchone()
+        if canonical:
+            disease = canonical["disease_name"]
     if not force:
-        cached = latest(slug)
+        row = conn.execute("SELECT * FROM sheets WHERE slug=? ORDER BY version DESC LIMIT 1", (slug,)).fetchone()
+        cached = public_row(row) if row else None
         if cached:
+            for alias_slug in alias_slugs:
+                existing = conn.execute("SELECT slug FROM sheet_aliases WHERE alias_slug=?", (alias_slug,)).fetchone()
+                if existing and existing["slug"] != slug:
+                    conn.close()
+                    raise ValueError(f"Alias '{alias_slug}' is already associated with another fact sheet.")
+            for alias_slug in alias_slugs:
+                conn.execute("INSERT OR IGNORE INTO sheet_aliases(alias_slug,slug) VALUES(?,?)", (alias_slug, slug))
+            conn.commit()
+            conn.close()
             cached["cache_hit"] = True
             return cached
+    conn.close()
     sources = normalize_sources(sources)
     content = normalize_content(content) if content is not None else call_model(disease, sources, instructions)
     conn = db()
+    mapped = conn.execute("SELECT slug FROM sheet_aliases WHERE alias_slug=?", (requested_slug,)).fetchone()
+    slug = mapped["slug"] if mapped else requested_slug
     version = conn.execute("SELECT COALESCE(MAX(version),0)+1 FROM sheets WHERE slug=?", (slug,)).fetchone()[0]
     version_id = uuid.uuid4().hex
     filename = f"{slug}-v{version}-{version_id[:8]}.pdf"
@@ -342,6 +371,13 @@ def generate(disease: str, sources: list[dict[str, str]], content: dict[str, str
     conn.execute("INSERT INTO sheets(version_id,disease_name,slug,version,pdf_name,content_json,sources_json,instructions,state,human_reviewed,created_at) VALUES(?,?,?,?,?,?,?,?, 'ready',0,?)",
                  (version_id, disease, slug, version, filename, json.dumps(content, ensure_ascii=False),
                   json.dumps(sources, ensure_ascii=False), instructions, now()))
+    for alias_slug in alias_slugs:
+        existing = conn.execute("SELECT slug FROM sheet_aliases WHERE alias_slug=?", (alias_slug,)).fetchone()
+        if existing and existing["slug"] != slug:
+            path.unlink(missing_ok=True)
+            conn.close()
+            raise ValueError(f"Alias '{alias_slug}' is already associated with another fact sheet.")
+        conn.execute("INSERT OR IGNORE INTO sheet_aliases(alias_slug,slug) VALUES(?,?)", (alias_slug, slug))
     conn.commit()
     row = conn.execute("SELECT * FROM sheets WHERE version_id=?", (version_id,)).fetchone()
     conn.close()

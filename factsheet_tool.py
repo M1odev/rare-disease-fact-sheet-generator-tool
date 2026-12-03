@@ -83,8 +83,8 @@ def normalize_content(value: Any) -> dict[str, str] | None:
         body = str(value.get(key, "")).strip()
         if not body:
             raise ValueError(f"content is missing the '{key}' section.")
-        if len(body) > 850:
-            raise ValueError(f"The '{key}' section is too long (850 characters maximum).")
+        if len(body) > 220:
+            raise ValueError(f"The '{key}' section is too long (220 characters maximum).")
         content[key] = body
     return content
 

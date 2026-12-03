@@ -1,5 +1,6 @@
 .env
 .venv/
+.deps/
 __pycache__/
 *.py[cod]
 fact_sheets/*.sqlite*

@@ -119,7 +119,7 @@ class Handler(BaseHTTPRequestHandler):
                 result = generate(
                     disease=name, sources=payload.get("sources"), content=payload.get("content"),
                     instructions=str(payload.get("instructions", "")),
-                    force=bool(payload.get("force_regenerate", False)),
+                    force=bool(payload.get("force_regenerate", False)), aliases=payload.get("aliases"),
                 )
                 result["review_status"] = "approved" if result["human_reviewed"] else "needs_human_review"
                 self.send_json(result, 201 if not result["cache_hit"] else 200)

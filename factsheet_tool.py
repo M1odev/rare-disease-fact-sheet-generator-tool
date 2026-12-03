@@ -1,0 +1,371 @@
+"""Grounded rare-disease fact-sheet generation and review workflow.
+
+The calling RAG system supplies retrieved source excerpts and, optionally,
+draft section copy. Generated PDFs are cached by normalized disease name.
+Every new version starts as pending human review.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import sqlite3
+import time
+import urllib.error
+import urllib.request
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.utils import simpleSplit
+from reportlab.pdfbase.pdfmetrics import stringWidth
+from reportlab.pdfgen.canvas import Canvas
+
+ROOT = Path(__file__).resolve().parent
+SHEET_DIR = Path(os.environ.get("FACTSHEET_DIR", ROOT / "fact_sheets")).resolve()
+DB_PATH = Path(os.environ.get("FACTSHEET_DB", SHEET_DIR / "index.sqlite3")).resolve()
+SECTIONS = ("At a glance", "Common features", "Diagnosis", "Care and support")
+MAX_SOURCES = 12
+MAX_SOURCE_CHARS = 4000
+MAX_INSTRUCTIONS = 2000
+
+NAVY = colors.HexColor("#142B45")
+TEAL = colors.HexColor("#1D7A78")
+MINT = colors.HexColor("#E7F3EF")
+INK = colors.HexColor("#243746")
+MUTED = colors.HexColor("#627482")
+PAPER = colors.HexColor("#F6F8F7")
+CORAL = colors.HexColor("#D97861")
+WHITE = colors.white
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def slugify(value: str) -> str:
+    value = re.sub(r"[^a-z0-9]+", "-", value.casefold()).strip("-")
+    if not value:
+        raise ValueError("Disease name must contain letters or numbers.")
+    return value[:80]
+
+
+def normalize_sources(value: Any) -> list[dict[str, str]]:
+    if not isinstance(value, list) or not value:
+        raise ValueError("Provide at least one retrieved source with a title, URL, and excerpt.")
+    if len(value) > MAX_SOURCES:
+        raise ValueError(f"Provide at most {MAX_SOURCES} sources.")
+    result = []
+    for item in value:
+        if not isinstance(item, dict):
+            raise ValueError("Each source must be an object.")
+        title = str(item.get("title", "")).strip()[:120]
+        url = str(item.get("url", "")).strip()[:250]
+        excerpt = str(item.get("excerpt", "")).strip()[:MAX_SOURCE_CHARS]
+        if not title or not excerpt:
+            raise ValueError("Each source needs a title and a non-empty excerpt.")
+        if url and not url.startswith(("https://", "http://")):
+            raise ValueError("Source URLs must start with http:// or https://.")
+        result.append({"title": title, "url": url, "excerpt": excerpt})
+    return result
+
+
+def normalize_content(value: Any) -> dict[str, str] | None:
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ValueError("content must be an object keyed by section name.")
+    content = {}
+    for key in SECTIONS:
+        body = str(value.get(key, "")).strip()
+        if not body:
+            raise ValueError(f"content is missing the '{key}' section.")
+        if len(body) > 850:
+            raise ValueError(f"The '{key}' section is too long (850 characters maximum).")
+        content[key] = body
+    return content
+
+
+def db() -> sqlite3.Connection:
+    SHEET_DIR.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(DB_PATH, timeout=15)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("""CREATE TABLE IF NOT EXISTS sheets(
+        version_id TEXT PRIMARY KEY, disease_name TEXT NOT NULL, slug TEXT NOT NULL,
+        version INTEGER NOT NULL, pdf_name TEXT NOT NULL, content_json TEXT NOT NULL,
+        sources_json TEXT NOT NULL, instructions TEXT NOT NULL DEFAULT '',
+        state TEXT NOT NULL DEFAULT 'ready', human_reviewed INTEGER NOT NULL DEFAULT 0,
+        reviewer TEXT, created_at TEXT NOT NULL, reviewed_at TEXT
+    )""")
+    conn.execute("CREATE INDEX IF NOT EXISTS sheets_by_slug ON sheets(slug, version DESC)")
+    return conn
+
+
+def list_versions(slug: str) -> list[dict[str, Any]]:
+    conn = db()
+    rows = conn.execute("SELECT * FROM sheets WHERE slug=? ORDER BY version DESC", (slug,)).fetchall()
+    conn.close()
+    return [public_row(row) for row in rows]
+
+
+def public_row(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
+    item = dict(row)
+    item["sources"] = json.loads(item.pop("sources_json"))
+    item["content"] = json.loads(item.pop("content_json"))
+    item["human_reviewed"] = bool(item["human_reviewed"])
+    item["pdf_url"] = f"/api/sheets/{item['slug']}/pdf/{item['version_id']}"
+    item["review_url"] = f"/review/{item['slug']}"
+    return item
+
+
+def latest(slug: str) -> dict[str, Any] | None:
+    conn = db()
+    row = conn.execute("SELECT * FROM sheets WHERE slug=? ORDER BY version DESC LIMIT 1", (slug,)).fetchone()
+    conn.close()
+    return public_row(row) if row else None
+
+
+def call_model(disease: str, sources: list[dict[str, str]], instructions: str = "") -> dict[str, str]:
+    api_key = os.environ.get("API_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError("No content was supplied and API_KEY is not configured.")
+    base = os.environ.get("AI_SERVER_URL", "https://api.openai.com/v1").rstrip("/")
+    model = os.environ.get("AI_TEXT_MODEL", "gpt-4o-mini")
+    prompt = {
+        "disease": disease,
+        "retrieved_sources": sources,
+        "revision_instructions": instructions,
+        "sections": list(SECTIONS),
+        "constraints": [
+            "Use only the supplied source excerpts. Do not use outside knowledge or infer missing details.",
+            "If a section is not supported, say that the supplied sources do not describe it.",
+            "Use plain language suitable for a general audience; this is educational material, not medical advice.",
+            "Be concise: 1 to 3 short sentences or 2 to 4 bullets per section.",
+            "Return a JSON object with exactly the requested section names.",
+        ],
+    }
+    body = json.dumps({
+        "model": model,
+        "temperature": 0.25,
+        "response_format": {"type": "json_object"},
+        "messages": [
+            {"role": "system", "content": "Write careful, source-grounded educational copy. Return valid JSON only."},
+            {"role": "user", "content": json.dumps(prompt, ensure_ascii=False)},
+        ],
+    }).encode()
+    request = urllib.request.Request(
+        f"{base}/chat/completions", data=body,
+        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=int(os.environ.get("AI_TIMEOUT_SECONDS", "120"))) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        message = exc.read(800).decode("utf-8", "replace")
+        raise RuntimeError(f"AI service returned HTTP {exc.code}: {message}") from exc
+    except (urllib.error.URLError, TimeoutError) as exc:
+        raise RuntimeError(f"Could not reach the configured AI service: {exc}") from exc
+    raw = payload.get("choices", [{}])[0].get("message", {}).get("content", "")
+    try:
+        result = json.loads(raw)
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise RuntimeError("AI service returned invalid JSON content.") from exc
+    return normalize_content(result) or {}
+
+
+def draw_paragraph(c: Canvas, text: str, x: float, y: float, width: float,
+                   font: str = "Helvetica", size: float = 10.5,
+                   leading: float = 14, color: colors.Color = INK,
+                   max_lines: int = 8) -> float:
+    c.setFillColor(color)
+    c.setFont(font, size)
+    lines = simpleSplit(text, font, size, width)
+    if len(lines) > max_lines:
+        raise ValueError("Copy does not fit the page. Shorten the section before rendering.")
+    for line in lines:
+        c.drawString(x, y, line)
+        y -= leading
+    return y
+
+
+def render_pdf(disease: str, content: dict[str, str], sources: list[dict[str, str]], path: Path) -> None:
+    page_w, page_h = A4
+    margin = 44
+    c = Canvas(str(path), pagesize=A4, pageCompression=1)
+    c.setTitle(f"{disease} | Rare Disease Fact Sheet")
+    c.setAuthor("Rare Disease Fact Sheet Generator")
+    c.setSubject("Educational fact sheet with cited source material")
+
+    # Page one: calm, high-contrast editorial layout with generous whitespace.
+    c.setFillColor(PAPER)
+    c.rect(0, 0, page_w, page_h, fill=1, stroke=0)
+    c.setFillColor(NAVY)
+    c.roundRect(24, page_h - 218, page_w - 48, 194, 16, fill=1, stroke=0)
+    c.setFillColor(TEAL)
+    c.roundRect(margin, page_h - 68, 112, 22, 11, fill=1, stroke=0)
+    c.setFillColor(WHITE)
+    c.setFont("Helvetica-Bold", 8)
+    c.drawCentredString(margin + 56, page_h - 60.5, "DISEASE BRIEF")
+    c.setFillColor(colors.HexColor("#C7D9E5"))
+    c.setFont("Helvetica", 9)
+    c.drawRightString(page_w - margin, page_h - 60, "PLAIN-LANGUAGE GUIDE")
+
+    title_size = 29
+    while stringWidth(disease, "Helvetica-Bold", title_size) > page_w - margin * 2:
+        title_size -= 1
+    c.setFillColor(WHITE)
+    c.setFont("Helvetica-Bold", title_size)
+    c.drawString(margin, page_h - 112, disease)
+    c.setFillColor(colors.HexColor("#DCE7EC"))
+    c.setFont("Helvetica", 11)
+    c.drawString(margin, page_h - 139, "A concise overview based on cited source material")
+    c.setStrokeColor(colors.HexColor("#476176"))
+    c.line(margin, page_h - 161, page_w - margin, page_h - 161)
+    c.setFillColor(colors.HexColor("#F1B6A5"))
+    c.circle(page_w - margin - 13, page_h - 190, 7, fill=1, stroke=0)
+    c.setFillColor(colors.HexColor("#9DCAC0"))
+    c.circle(page_w - margin - 35, page_h - 190, 7, fill=1, stroke=0)
+    c.setFillColor(colors.HexColor("#AFC7DB"))
+    c.circle(page_w - margin - 57, page_h - 190, 7, fill=1, stroke=0)
+    draw_paragraph(c, "Information sheet • Review with a qualified health professional", margin, page_h - 193,
+                   page_w - margin * 2 - 70, size=9, leading=11, color=colors.HexColor("#DCE7EC"), max_lines=1)
+
+    top = page_h - 247
+    gutter = 16
+    col_w = (page_w - margin * 2 - gutter) / 2
+    box_h = 163
+    card_data = [
+        ("01", "At a glance", content["At a glance"], 0, top),
+        ("02", "Common features", content["Common features"], 1, top),
+        ("03", "Diagnosis", content["Diagnosis"], 0, top - box_h - 15),
+        ("04", "Care and support", content["Care and support"], 1, top - box_h - 15),
+    ]
+    for number, heading, body, col, card_top in card_data:
+        x = margin + col * (col_w + gutter)
+        y = card_top - box_h
+        c.setFillColor(WHITE)
+        c.setStrokeColor(colors.HexColor("#DEE7E5"))
+        c.roundRect(x, y, col_w, box_h, 11, fill=1, stroke=1)
+        c.setFillColor(MINT)
+        c.circle(x + 23, card_top - 25, 12, fill=1, stroke=0)
+        c.setFillColor(TEAL)
+        c.setFont("Helvetica-Bold", 8)
+        c.drawCentredString(x + 23, card_top - 28, number)
+        c.setFillColor(NAVY)
+        c.setFont("Helvetica-Bold", 12)
+        c.drawString(x + 42, card_top - 29, heading)
+        c.setStrokeColor(colors.HexColor("#E7ECEB"))
+        c.line(x + 15, card_top - 48, x + col_w - 15, card_top - 48)
+        draw_paragraph(c, body, x + 16, card_top - 69, col_w - 32, size=10, leading=14, max_lines=7)
+
+    c.setFillColor(NAVY)
+    c.roundRect(margin, 43, page_w - margin * 2, 46, 9, fill=1, stroke=0)
+    c.setFillColor(WHITE)
+    c.setFont("Helvetica-Bold", 9)
+    c.drawString(margin + 14, 69, "Use this sheet as a starting point")
+    c.setFont("Helvetica", 8)
+    c.setFillColor(colors.HexColor("#DCE7EC"))
+    c.drawString(margin + 14, 55, "It is educational and does not replace individualized medical advice.")
+    c.setFillColor(TEAL)
+    c.setFont("Helvetica-Bold", 8)
+    c.drawRightString(page_w - margin - 14, 63, f"{len(sources)} cited source{'s' if len(sources) != 1 else ''}")
+    c.showPage()
+
+    # Page two: clear bibliography matching the source-led references in the examples.
+    c.setFillColor(PAPER)
+    c.rect(0, 0, page_w, page_h, fill=1, stroke=0)
+    c.setFillColor(NAVY)
+    c.rect(0, page_h - 112, page_w, 112, fill=1, stroke=0)
+    c.setFillColor(TEAL)
+    c.setFont("Helvetica-Bold", 8)
+    c.drawString(margin, page_h - 43, "SOURCE NOTES")
+    c.setFillColor(WHITE)
+    c.setFont("Helvetica-Bold", 23)
+    c.drawString(margin, page_h - 77, "Works cited")
+    c.setFillColor(colors.HexColor("#DCE7EC"))
+    c.setFont("Helvetica", 9)
+    c.drawString(margin, page_h - 96, disease)
+    y = page_h - 150
+    for index, source in enumerate(sources, 1):
+        c.setFillColor(WHITE)
+        c.setStrokeColor(colors.HexColor("#DEE7E5"))
+        c.roundRect(margin, y - 77, page_w - margin * 2, 64, 8, fill=1, stroke=1)
+        c.setFillColor(TEAL)
+        c.circle(margin + 20, y - 33, 10, fill=1, stroke=0)
+        c.setFillColor(WHITE)
+        c.setFont("Helvetica-Bold", 8)
+        c.drawCentredString(margin + 20, y - 36, str(index))
+        draw_paragraph(c, source["title"], margin + 39, y - 29, page_w - margin * 2 - 55,
+                       font="Helvetica-Bold", size=9, leading=11, max_lines=2)
+        url = source.get("url", "")
+        if url:
+            draw_paragraph(c, url, margin + 39, y - 53, page_w - margin * 2 - 55,
+                           size=7.5, leading=9, color=TEAL, max_lines=2)
+        y -= 78
+        if y < 110 and index < len(sources):
+            c.showPage()
+            c.setFillColor(PAPER)
+            c.rect(0, 0, page_w, page_h, fill=1, stroke=0)
+            y = page_h - 55
+    c.setFillColor(MUTED)
+    c.setFont("Helvetica", 8)
+    c.drawString(margin, 35, "Generated copy should be reviewed by a qualified human before distribution.")
+    c.save()
+
+
+def generate(disease: str, sources: list[dict[str, str]], content: dict[str, str] | None = None,
+             instructions: str = "", force: bool = False) -> dict[str, Any]:
+    disease = disease.strip()[:160]
+    if not disease:
+        raise ValueError("disease is required.")
+    slug = slugify(disease)
+    if len(instructions) > MAX_INSTRUCTIONS:
+        raise ValueError(f"Instructions must be {MAX_INSTRUCTIONS} characters or fewer.")
+    if not force:
+        cached = latest(slug)
+        if cached:
+            cached["cache_hit"] = True
+            return cached
+    sources = normalize_sources(sources)
+    content = normalize_content(content) if content is not None else call_model(disease, sources, instructions)
+    conn = db()
+    version = conn.execute("SELECT COALESCE(MAX(version),0)+1 FROM sheets WHERE slug=?", (slug,)).fetchone()[0]
+    version_id = uuid.uuid4().hex
+    filename = f"{slug}-v{version}-{version_id[:8]}.pdf"
+    path = SHEET_DIR / filename
+    render_pdf(disease, content, sources, path)
+    conn.execute("INSERT INTO sheets(version_id,disease_name,slug,version,pdf_name,content_json,sources_json,instructions,state,human_reviewed,created_at) VALUES(?,?,?,?,?,?,?,?, 'ready',0,?)",
+                 (version_id, disease, slug, version, filename, json.dumps(content, ensure_ascii=False),
+                  json.dumps(sources, ensure_ascii=False), instructions, now()))
+    conn.commit()
+    row = conn.execute("SELECT * FROM sheets WHERE version_id=?", (version_id,)).fetchone()
+    conn.close()
+    result = public_row(row)
+    result["cache_hit"] = False
+    return result
+
+
+def mark_reviewed(slug: str, version_id: str, reviewed: bool, reviewer: str = "") -> dict[str, Any]:
+    conn = db()
+    row = conn.execute("SELECT state FROM sheets WHERE slug=? AND version_id=?", (slug, version_id)).fetchone()
+    if not row:
+        conn.close()
+        raise KeyError("Fact sheet version not found.")
+    if row["state"] != "ready":
+        conn.close()
+        raise ValueError("Only a completed fact sheet can be marked reviewed.")
+    reviewer = reviewer.strip()[:100]
+    if reviewed and not reviewer:
+        conn.close()
+        raise ValueError("Enter the reviewer's name before recording approval.")
+    conn.execute("UPDATE sheets SET human_reviewed=?, reviewer=?, reviewed_at=? WHERE version_id=?",
+                 (int(reviewed), reviewer if reviewed else None, now() if reviewed else None, version_id))
+    conn.commit()
+    row = conn.execute("SELECT * FROM sheets WHERE version_id=?", (version_id,)).fetchone()
+    conn.close()
+    return public_row(row)

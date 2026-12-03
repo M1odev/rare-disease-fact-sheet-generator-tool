@@ -329,6 +329,8 @@ def generate(disease: str, sources: list[dict[str, str]], content: dict[str, str
         raise ValueError("disease is required.")
     requested_slug = slugify(disease)
     alias_slugs = {requested_slug}
+    if aliases is not None and (not isinstance(aliases, list) or len(aliases) > 20):
+        raise ValueError("aliases must be a list of at most 20 names.")
     for alias in aliases or []:
         if not str(alias).strip():
             continue

@@ -6,6 +6,8 @@ A standalone, source-grounded fact-sheet generator for a website RAG agent. It c
 
 Call POST /tool/fact-sheet from the RAG backend. Keep the tool token on your website's server; do not put it in browser code.
 
+The repository includes agent_tool_schema.json in OpenAI function-tool format. Register that tool in the website RAG model, then have its server-side tool handler POST the function arguments to /tool/fact-sheet with Authorization: Bearer <FACTSHEET_TOOL_TOKEN>. Return the JSON response to the model/UI; the review_url points to the reviewer workflow.
+
 Example JSON request:
 
     {

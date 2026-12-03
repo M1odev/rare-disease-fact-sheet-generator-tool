@@ -1,0 +1,59 @@
+{
+  "type": "function",
+  "function": {
+    "name": "generate_rare_disease_fact_sheet",
+    "description": "Return the existing cached fact sheet for a disease, or create a source-grounded PDF and provide a human review link. Include retrieved source excerpts for new diseases. Every newly generated version requires human review.",
+    "strict": false,
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "disease": {
+          "type": "string",
+          "description": "Canonical disease name, abbreviation, or disease phrase from the user's request."
+        },
+        "sources": {
+          "type": "array",
+          "description": "Retrieved RAG sources supporting the fact sheet. Required when the disease is not already cached.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "title": { "type": "string" },
+              "url": { "type": "string" },
+              "excerpt": { "type": "string", "description": "Relevant retrieved passage, copied from the source." }
+            },
+            "required": ["title", "url", "excerpt"],
+            "additionalProperties": false
+          }
+        },
+        "content": {
+          "type": "object",
+          "description": "Optional copy already drafted by the RAG model. When supplied, provide all four section values.",
+          "properties": {
+            "At a glance": { "type": "string" },
+            "Common features": { "type": "string" },
+            "Diagnosis": { "type": "string" },
+            "Care and support": { "type": "string" }
+          },
+          "required": ["At a glance", "Common features", "Diagnosis", "Care and support"],
+          "additionalProperties": false
+        },
+        "aliases": {
+          "type": "array",
+          "description": "Optional abbreviations and alternate names to bind to this canonical disease for future cache lookups.",
+          "items": { "type": "string" },
+          "maxItems": 20
+        },
+        "instructions": {
+          "type": "string",
+          "description": "Optional revision instructions, used when AI drafting is enabled."
+        },
+        "force_regenerate": {
+          "type": "boolean",
+          "description": "Create a new version even when a cached version exists. New versions remain unreviewed."
+        }
+      },
+      "required": ["disease"],
+      "additionalProperties": false
+    }
+  }
+}

@@ -13,10 +13,22 @@ class FactSheetToolTests(unittest.TestCase):
         self.patches = [
             patch.object(tool, "SHEET_DIR", self.directory),
             patch.object(tool, "DB_PATH", self.directory / "index.sqlite3"),
+            patch.object(tool, "DISEASE_DB_PATH", self.directory / "disease.sqlite"),
         ]
         for item in self.patches:
             item.start()
         self.sources = [{"title": "Clinical overview", "url": "https://example.org/overview", "excerpt": "Source-backed passage."}]
+        connection = __import__("sqlite3").connect(self.directory / "disease.sqlite")
+        connection.executescript("""
+            CREATE TABLE disease(disease_id TEXT PRIMARY KEY, name TEXT, inheritance TEXT, genes TEXT, gard_url TEXT);
+            CREATE TABLE disease_synonym(disease_id TEXT, synonym TEXT, source TEXT);
+            CREATE TABLE disease_gene(disease_id TEXT, gene_symbol TEXT, gene_name TEXT, association TEXT, status TEXT, hgnc TEXT, omim_gene TEXT);
+            INSERT INTO disease VALUES('ORPHA:337','Fibrodysplasia ossificans progressiva','Autosomal dominant','ACVR1','https://example.org/fop');
+            INSERT INTO disease_synonym VALUES('ORPHA:337','FOP','test');
+            INSERT INTO disease_gene VALUES('ORPHA:337','ACVR1','activin A receptor type 1','causal','established','HGNC:171','102576');
+        """)
+        connection.commit()
+        connection.close()
         self.content = {
             "At a glance": "A source-supported overview for a general audience.",
             "Common features": "The supplied source describes several common features.",
@@ -49,7 +61,7 @@ class FactSheetToolTests(unittest.TestCase):
         cached = tool.generate("FOP", [], None)
         self.assertTrue(cached["cache_hit"])
         self.assertEqual(first["version_id"], cached["version_id"])
-        self.assertEqual("Fibrodysplasia Ossificans Progressiva", cached["disease_name"])
+        self.assertEqual("Fibrodysplasia ossificans progressiva", cached["disease_name"])
 
     def test_alias_input_must_be_a_bounded_list(self):
         with self.assertRaises(ValueError):
@@ -67,6 +79,20 @@ class FactSheetToolTests(unittest.TestCase):
     def test_missing_source_excerpt_is_rejected(self):
         with self.assertRaises(ValueError):
             tool.normalize_sources([{"title": "Source"}])
+
+    def test_sqlite_synonym_supplies_canonical_context_without_rag_sources(self):
+        result = tool.generate("FOP", None, self.content)
+        self.assertEqual(result["disease_name"], "Fibrodysplasia ossificans progressiva")
+        self.assertEqual(result["database_context"]["disease_id"], "ORPHA:337")
+        self.assertIn("ACVR1", result["database_context"]["genes"][0]["gene_symbol"])
+        self.assertTrue(any(source["url"] == "https://example.org/fop" for source in result["sources"]))
+        cached = tool.generate("Fibrodysplasia ossificans progressiva", [], None)
+        self.assertTrue(cached["cache_hit"])
+        self.assertEqual(result["version_id"], cached["version_id"])
+
+    def test_unmatched_disease_requires_rag_sources(self):
+        with self.assertRaises(ValueError):
+            tool.generate("Not In Database", None, self.content)
 
 
 if __name__ == "__main__":

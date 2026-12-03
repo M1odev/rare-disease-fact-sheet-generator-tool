@@ -44,6 +44,13 @@ class FactSheetToolTests(unittest.TestCase):
         self.assertEqual(second["version"], first["version"] + 1)
         self.assertFalse(second["human_reviewed"])
 
+    def test_alias_resolves_to_existing_canonical_sheet(self):
+        first = tool.generate("Fibrodysplasia Ossificans Progressiva", self.sources, self.content, aliases=["FOP"])
+        cached = tool.generate("FOP", [], None)
+        self.assertTrue(cached["cache_hit"])
+        self.assertEqual(first["version_id"], cached["version_id"])
+        self.assertEqual("Fibrodysplasia Ossificans Progressiva", cached["disease_name"])
+
     def test_review_requires_name_and_can_be_revoked(self):
         first = tool.generate("Example Disease", self.sources, self.content)
         with self.assertRaises(ValueError):

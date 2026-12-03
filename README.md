@@ -25,7 +25,7 @@ Example JSON request:
       }
     }
 
-The content field is optional. If omitted, the tool asks the configured OpenAI-compatible model to draft the four sections from the supplied excerpts only. If the disease is already cached, the latest sheet is returned with cache_hit=true. Set force_regenerate=true to create a new version. A new version is not human-approved.
+The content field is optional. If omitted, the tool asks the configured OpenAI-compatible model to draft the four sections from the supplied excerpts only. If the disease is already cached, the latest sheet is returned with cache_hit=true. You can include aliases such as FOP when first creating a sheet so later requests using the abbreviation resolve to the canonical cached PDF. Set force_regenerate=true to create a new version. A new version is not human-approved.
 
 The JSON response includes pdf_url, review_url, version_id, sources, cache_hit, and review_status. The RAG response can show the PDF and link to /review/<slug>.
 

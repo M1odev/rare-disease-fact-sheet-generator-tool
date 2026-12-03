@@ -1,0 +1,8 @@
+.env
+.venv/
+__pycache__/
+*.py[cod]
+fact_sheets/*.sqlite*
+fact_sheets/*.pdf
+!fact_sheets/.gitkeep
+

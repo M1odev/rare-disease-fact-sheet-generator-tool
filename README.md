@@ -27,9 +27,9 @@ Example JSON request:
       }
     }
 
-The content field is optional. If omitted, the tool asks the configured OpenAI-compatible model to draft the four sections from the supplied excerpts only. If the disease is already cached, the latest sheet is returned with cache_hit=true. You can include aliases such as FOP when first creating a sheet so later requests using the abbreviation resolve to the canonical cached PDF. Set force_regenerate=true to create a new version. A new version is not human-approved.
+The content field is optional. If omitted, the tool asks the configured OpenAI-compatible model to draft the four sections from the supplied excerpts and the local disease database record only. If the disease is already cached, the latest sheet is returned with cache_hit=true. The database's canonical name and synonyms (including abbreviations) are matched automatically and resolve to the same cached sheet. Set force_regenerate=true to create a new version. A new version is not human-approved.
 
-The JSON response includes pdf_url, review_url, version_id, sources, cache_hit, and review_status. The RAG response can show the PDF and link to /review/<slug>.
+The JSON response includes pdf_url, review_url, version_id, sources, database_context (when matched), cache_hit, and review_status. The RAG response can show the PDF and link to /review/<slug>.
 
 ## Run locally
 
@@ -41,6 +41,12 @@ The JSON response includes pdf_url, review_url, version_id, sources, cache_hit, 
 Open http://127.0.0.1:8010/review. The service stores version metadata in fact_sheets/index.sqlite3 and PDFs in fact_sheets/.
 
 For AI drafting, set API_KEY, AI_SERVER_URL (defaults to https://api.openai.com/v1), and optionally AI_TEXT_MODEL before starting the server. Without an API key, provide all four content sections in the tool request.
+
+## Disease database
+
+The generator reads the original `share_v0` SQLite database in read-only mode from `data/rare_disease_db.sqlite`. The downloaded source database is kept locally and ignored by Git because it is about 230 MB. Set `FACTSHEET_DISEASE_DB` to another path if needed. The database lookup uses exact canonical names, database IDs, and exact synonyms; it supplies the full disease row plus linked genes, synonyms, advocacy organizations, and clinical-trial records to the drafting model. Relevant URLs from the database are included in the fact sheet's source notes. If the database is missing or has no exact match, the caller's retrieved RAG excerpts are used as the source of truth. If neither a database match nor source excerpts exist, generation stops with a clear error.
+
+For any matching disease, `sources` may be omitted. RAG excerpts remain useful for extra, current detail but must be passed as `{title, url, excerpt}` objects. A matching local database record is saved with each generated version so reviewers can see what the model used.
 
 For a website deployment, set FACTSHEET_TOOL_TOKEN and FACTSHEET_REVIEW_TOKEN (at least 24 characters), serve behind HTTPS, and bind only inside a trusted network. The tool token authenticates RAG calls. The separate reviewer token protects regeneration and review-status changes. New sheets are never automatically approved.
 
@@ -68,7 +74,7 @@ Generated PDFs and their SQLite records are stored in fact_sheets/. The newest v
 
 ## Source extraction
 
-The generator was extracted from M1odev/rare_disease_compendiumDB, branch user-auditing-with-fact-sheet-generator. It keeps the original review/regeneration intent while decoupling sheet generation from the compendium database. The new interface accepts source excerpts from the caller's RAG retrieval, so the generator does not scrape arbitrary webpages or invent a source record.
+The generator was extracted from M1odev/rare_disease_compendiumDB, branch user-auditing-with-fact-sheet-generator. It uses the source project's `share_v0` SQLite database as its primary structured disease context and accepts source excerpts from the caller's RAG retrieval as supporting context. It does not scrape arbitrary webpages or invent a source record.
 
 Run the offline checks with python -m unittest -v.
 

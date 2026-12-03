@@ -51,6 +51,10 @@ class FactSheetToolTests(unittest.TestCase):
         self.assertEqual(first["version_id"], cached["version_id"])
         self.assertEqual("Fibrodysplasia Ossificans Progressiva", cached["disease_name"])
 
+    def test_alias_input_must_be_a_bounded_list(self):
+        with self.assertRaises(ValueError):
+            tool.generate("Example Disease", self.sources, self.content, aliases="FOP")
+
     def test_review_requires_name_and_can_be_revoked(self):
         first = tool.generate("Example Disease", self.sources, self.content)
         with self.assertRaises(ValueError):

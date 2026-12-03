@@ -9,6 +9,12 @@
 <div id="reviewer-auth" class="hidden"><label for="token">Reviewer access token</label><input id="token" class="token" type="password" autocomplete="current-password" placeholder="Enter reviewer token"></div>
 <h2>Sources used</h2><div id="sources" class="muted">No sheet selected.</div>
 <hr class="divider">
+<details><summary>Edit section copy before regenerating</summary>
+<label for="copy-glance">At a glance</label><textarea id="copy-glance" maxlength="220"></textarea>
+<label for="copy-features">Common features</label><textarea id="copy-features" maxlength="220"></textarea>
+<label for="copy-diagnosis">Diagnosis</label><textarea id="copy-diagnosis" maxlength="220"></textarea>
+<label for="copy-care">Care and support</label><textarea id="copy-care" maxlength="220"></textarea>
+</details>
 <label for="instructions">Regeneration instructions</label><textarea id="instructions" maxlength="2000" placeholder="For example: use shorter bullets, explain diagnosis more clearly, or focus on childhood features when supported by the sources."></textarea>
 <button id="regenerate">Regenerate sheet</button><p id="message" class="msg"></p>
 <hr class="divider">
@@ -20,14 +26,14 @@
 <script>
 const tokenRequired=__TOOL_TOKEN_REQUIRED__;let current=null;const slug=decodeURIComponent(location.pathname.split('/').filter(Boolean).pop()||'');const $=id=>document.getElementById(id);
 if(tokenRequired)$('reviewer-auth').classList.remove('hidden');
-const stored=localStorage.getItem('factsheet-review-token')||'';$('token').value=stored;
+const stored=sessionStorage.getItem('factsheet-review-token')||'';$('token').value=stored;
 function auth(){return $('token').value.trim()||stored}function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 async function api(path,body){const opt={headers:{}};if(auth())opt.headers.Authorization='Bearer '+auth();if(body){opt.method='POST';opt.headers['Content-Type']='application/json';opt.body=JSON.stringify(body)}const r=await fetch(path,opt);const data=await r.json();if(!r.ok)throw Error(data.error||'Request failed');return data}
-function show(v){current=v;$('name').textContent=v.disease_name;$('status').textContent=v.human_reviewed?'Human reviewed':'Needs human review';$('status').className='status '+(v.human_reviewed?'approved':'');$('reviewed').checked=!!v.human_reviewed;$('reviewer').value=v.reviewer||'';$('instructions').value=v.instructions||'';$('pdf').src=v.pdf_url+'?v='+encodeURIComponent(v.version_id);$('pdf').hidden=false;$('empty').classList.add('hidden');$('sources').innerHTML=v.sources.map((s,i)=>'<div class="source"><b>['+(i+1)+'] '+esc(s.title)+'</b>'+(s.url?'<p><a href="'+esc(s.url)+'" target="_blank" rel="noopener">'+esc(s.url)+'</a></p>':'')+'</div>').join('')}
+function show(v){current=v;$('name').textContent=v.disease_name;$('status').textContent=v.human_reviewed?'Human reviewed':'Needs human review';$('status').className='status '+(v.human_reviewed?'approved':'');$('reviewed').checked=!!v.human_reviewed;$('reviewer').value=v.reviewer||'';$('instructions').value=v.instructions||'';$('copy-glance').value=v.content['At a glance']||'';$('copy-features').value=v.content['Common features']||'';$('copy-diagnosis').value=v.content['Diagnosis']||'';$('copy-care').value=v.content['Care and support']||'';$('pdf').src=v.pdf_url+'?v='+encodeURIComponent(v.version_id);$('pdf').hidden=false;$('empty').classList.add('hidden');$('sources').innerHTML=v.sources.map((s,i)=>'<div class="source"><b>['+(i+1)+'] '+esc(s.title)+'</b>'+(s.url?'<p><a href="'+esc(s.url)+'" target="_blank" rel="noopener">'+esc(s.url)+'</a></p>':'')+'</div>').join('')}
 async function history(){const d=await api('/api/sheets/'+encodeURIComponent(slug)+'/history');$('versions').innerHTML=d.versions.map(v=>'<li><button class="secondary" data-id="'+esc(v.version_id)+'">v'+v.version+(v.human_reviewed?' · reviewed':' · pending review')+'</button></li>').join('')||'<li class="muted">No versions found.</li>';document.querySelectorAll('[data-id]').forEach(b=>b.onclick=async()=>{try{show(await api('/api/sheets/'+encodeURIComponent(slug)+'/version/'+encodeURIComponent(b.dataset.id)))}catch(e){$('message').textContent=e.message}})}
 async function init(){if(!slug){$('message').textContent='Open the review_url returned by the tool.';return}try{show(await api('/api/sheets/'+encodeURIComponent(slug)));await history()}catch(e){$('message').textContent=e.message}}
-$('token').addEventListener('change',()=>{localStorage.setItem('factsheet-review-token',$('token').value.trim())});
-$('regenerate').onclick=async()=>{try{$('message').textContent='Regenerating from stored cited sources…';const v=await api('/api/sheets/'+encodeURIComponent(slug)+'/regenerate',{instructions:$('instructions').value});show(v);await history();$('message').textContent='A new version is ready for review.'}catch(e){$('message').textContent=e.message}};
+$('token').addEventListener('change',()=>{sessionStorage.setItem('factsheet-review-token',$('token').value.trim())});
+$('regenerate').onclick=async()=>{try{$('message').textContent='Regenerating from stored cited sources…';const content={'At a glance':$('copy-glance').value.trim(),'Common features':$('copy-features').value.trim(),'Diagnosis':$('copy-diagnosis').value.trim(),'Care and support':$('copy-care').value.trim()};const edited=Object.keys(content).some(k=>content[k]!==current.content[k]);const body={instructions:$('instructions').value};if(edited)body.content=content;const v=await api('/api/sheets/'+encodeURIComponent(slug)+'/regenerate',body);show(v);await history();$('message').textContent='A new version is ready for review.'}catch(e){$('message').textContent=e.message}};
 $('save').onclick=async()=>{try{if(!current)throw Error('No version selected.');const v=await api('/api/sheets/'+encodeURIComponent(slug)+'/review',{version_id:current.version_id,human_reviewed:$('reviewed').checked,reviewer:$('reviewer').value});show(v);await history();$('message').textContent='Review status saved.'}catch(e){$('message').textContent=e.message}};
 init();
 </script></body></html>

@@ -54,6 +54,8 @@ For a website deployment, set FACTSHEET_TOOL_TOKEN and FACTSHEET_REVIEW_TOKEN (a
 
 The review/regeneration page is a first-class part of the tool. It shows cited sources next to the PDF, lets a reviewer inspect prior versions, regenerate from stored sources, and record approval.
 
+Reviewers can edit the four section fields before regenerating. If the copy is unchanged, regeneration uses the configured AI model and the reviewer's instructions; when copy has been edited, the tool renders that edit as a new version.
+
 ## Output design
 
 The PDF uses a calm, high-contrast two-page layout: a one-page overview with four scannable cards, followed by a separate works-cited page. This follows the concise sections and source list of the FOP and mitochondrial disease examples.
@@ -65,4 +67,6 @@ Generated PDFs and their SQLite records are stored in fact_sheets/. The newest v
 ## Source extraction
 
 The generator was extracted from M1odev/rare_disease_compendiumDB, branch user-auditing-with-fact-sheet-generator. It keeps the original review/regeneration intent while decoupling sheet generation from the compendium database. The new interface accepts source excerpts from the caller's RAG retrieval, so the generator does not scrape arbitrary webpages or invent a source record.
+
+Run the offline checks with python -m unittest -v.
 

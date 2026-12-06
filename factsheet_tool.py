@@ -17,10 +17,11 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
-from reportlab.lib.utils import simpleSplit
+from reportlab.lib.utils import ImageReader, simpleSplit
 from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.pdfgen.canvas import Canvas
 
@@ -29,6 +30,8 @@ SHEET_DIR = Path(os.environ.get("FACTSHEET_DIR", ROOT / "fact_sheets")).resolve(
 DB_PATH = Path(os.environ.get("FACTSHEET_DB", SHEET_DIR / "index.sqlite3")).resolve()
 DISEASE_DB_PATH = Path(os.environ.get("FACTSHEET_DISEASE_DB", ROOT / "data" / "rare_disease_db.sqlite")).resolve()
 DISEASE_DB_REPO_URL = "https://github.com/M1odev/share_v0"
+COMPENDIUM_URL_BASE = os.environ.get("FACTSHEET_COMPENDIUM_URL_BASE", "https://rare-disease-compendiumdb-viewer.vercel.app/#/disease/")
+IMAGE_DIR = ROOT / "images"
 SECTIONS = ("At a glance", "Common features", "Diagnosis", "Care and support")
 MAX_SOURCES = 12
 MAX_SOURCE_CHARS = 4000
@@ -129,7 +132,46 @@ def public_row(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
     item["human_reviewed"] = bool(item["human_reviewed"])
     item["pdf_url"] = f"/api/sheets/{item['slug']}/pdf/{item['version_id']}"
     item["review_url"] = f"/review/{item['slug']}"
+    item["compendium_url"] = item["database_context"].get("compendium_url", "")
     return item
+
+
+def choose_illustration(disease: str, context: dict[str, Any] | None) -> tuple[str, str]:
+    """Choose a broad, relevant medical illustration deterministically."""
+    record = (context or {}).get("record", {})
+    genes = (context or {}).get("genes", [])
+    haystack = " ".join([disease, *(str(v) for v in record.values()),
+                         *(str(s) for s in (context or {}).get("synonyms", [])),
+                         *(str(g.get("gene_name", "")) for g in genes),
+                         *(str(g.get("gene_symbol", "")) for g in genes)]).casefold()
+    rules = [
+        (("bone", "skelet", "oste", "ossif", "fibrodysplasia", "cartilage"), "squelette_03.png", "SKELETAL SYSTEM"),
+        (("mitochond",), "DamagedMitochondria0001.png", "MITOCHONDRIA"),
+        (("brain", "neuro", "cerebral", "leuko", "ataxia", "seizure", "epilep"), "BrainLateral0001.png", "NERVOUS SYSTEM"),
+        (("heart", "cardio", "myocard", "aortic"), "HumanHeart0001.png", "HEART"),
+        (("liver", "hepatic"), "HumanLiver0001.png", "LIVER"),
+        (("lung", "pulmonary", "respiratory"), "HumanLungs0001.png", "LUNGS"),
+        (("blood", "anemia", "anaemia", "hematolog", "haematolog", "sickle", "thalassemia"), "RedBloodCell0004.png", "BLOOD"),
+        (("immune", "immunodefic", "antibody"), "Antibody0001.png", "IMMUNE SYSTEM"),
+        (("lysosom", "storage disease"), "Lysosomes0001.png", "CELLULAR PROCESS"),
+        (("golgi",), "DisruptedGolgi0001.png", "CELLULAR PROCESS"),
+        (("virus", "viral", "infection"), "EnvelopedVirus0001.png", "VIRAL"),
+    ]
+    for terms, filename, label in rules:
+        if any(term in haystack for term in terms):
+            return filename, label
+    return "DNA0001.png", "GENETICS"
+
+
+def compendium_url(context: dict[str, Any] | None) -> str:
+    record = (context or {}).get("record", {})
+    code = record.get("orpha_code") or record.get("disease_id")
+    if not code:
+        return ""
+    identifier = str(code).strip()
+    if not identifier.upper().startswith("ORPHA"):
+        identifier = f"ORPHA:{identifier}"
+    return COMPENDIUM_URL_BASE + quote(identifier, safe="")
 
 
 def lookup_disease(disease: str) -> tuple[dict[str, Any] | None, list[str]]:
@@ -261,13 +303,14 @@ def draw_paragraph(c: Canvas, text: str, x: float, y: float, width: float,
     return y
 
 
-def render_pdf(disease: str, content: dict[str, str], sources: list[dict[str, str]], path: Path) -> None:
+def render_pdf(disease: str, content: dict[str, str], sources: list[dict[str, str]], path: Path,
+               context: dict[str, Any] | None = None) -> None:
     page_w, page_h = A4
     margin = 44
     c = Canvas(str(path), pagesize=A4, pageCompression=1)
     c.setTitle(f"{disease} | Rare Disease Fact Sheet")
     c.setAuthor("Rare Disease Fact Sheet Generator")
-    c.setSubject("Educational fact sheet with cited source material")
+    c.setSubject("Educational rare disease fact sheet")
 
     # Page one: calm, high-contrast editorial layout with generous whitespace.
     c.setFillColor(PAPER)
@@ -283,23 +326,29 @@ def render_pdf(disease: str, content: dict[str, str], sources: list[dict[str, st
     c.setFont("Helvetica", 9)
     c.drawRightString(page_w - margin, page_h - 60, "PLAIN-LANGUAGE GUIDE")
 
+    filename, image_label = choose_illustration(disease, context)
+    image_path = IMAGE_DIR / filename
+    image_box = (page_w - margin - 116, page_h - 194, 98, 116)
+    if image_path.is_file():
+        c.setFillColor(colors.HexColor("#213C55"))
+        c.roundRect(image_box[0] - 8, image_box[1] - 8, image_box[2] + 16, image_box[3] + 25, 10, fill=1, stroke=0)
+        c.drawImage(ImageReader(str(image_path)), image_box[0], image_box[1], image_box[2], image_box[3],
+                    preserveAspectRatio=True, anchor="c", mask="auto")
+        c.setFillColor(colors.HexColor("#DCE7EC"))
+        c.setFont("Helvetica-Bold", 6.5)
+        c.drawCentredString(image_box[0] + image_box[2] / 2, image_box[1] - 1, image_label)
+    title_width = page_w - margin * 2 - (126 if image_path.is_file() else 0)
     title_size = 29
-    while stringWidth(disease, "Helvetica-Bold", title_size) > page_w - margin * 2:
+    while stringWidth(disease, "Helvetica-Bold", title_size) > title_width:
         title_size -= 1
     c.setFillColor(WHITE)
     c.setFont("Helvetica-Bold", title_size)
     c.drawString(margin, page_h - 112, disease)
     c.setFillColor(colors.HexColor("#DCE7EC"))
     c.setFont("Helvetica", 11)
-    c.drawString(margin, page_h - 139, "A concise overview based on cited source material")
+    c.drawString(margin, page_h - 139, "A concise, plain-language overview")
     c.setStrokeColor(colors.HexColor("#476176"))
-    c.line(margin, page_h - 161, page_w - margin, page_h - 161)
-    c.setFillColor(colors.HexColor("#F1B6A5"))
-    c.circle(page_w - margin - 13, page_h - 190, 7, fill=1, stroke=0)
-    c.setFillColor(colors.HexColor("#9DCAC0"))
-    c.circle(page_w - margin - 35, page_h - 190, 7, fill=1, stroke=0)
-    c.setFillColor(colors.HexColor("#AFC7DB"))
-    c.circle(page_w - margin - 57, page_h - 190, 7, fill=1, stroke=0)
+    c.line(margin, page_h - 161, page_w - margin - (126 if image_path.is_file() else 0), page_h - 161)
     draw_paragraph(c, "Information sheet • Review with a qualified health professional", margin, page_h - 193,
                    page_w - margin * 2 - 70, size=9, leading=11, color=colors.HexColor("#DCE7EC"), max_lines=1)
 
@@ -332,57 +381,23 @@ def render_pdf(disease: str, content: dict[str, str], sources: list[dict[str, st
         draw_paragraph(c, body, x + 16, card_top - 69, col_w - 32, size=10, leading=14, max_lines=7)
 
     c.setFillColor(NAVY)
-    c.roundRect(margin, 43, page_w - margin * 2, 46, 9, fill=1, stroke=0)
+    c.roundRect(margin, 38, page_w - margin * 2, 58, 9, fill=1, stroke=0)
     c.setFillColor(WHITE)
     c.setFont("Helvetica-Bold", 9)
-    c.drawString(margin + 14, 69, "Use this sheet as a starting point")
+    c.drawString(margin + 14, 77, "Use this sheet as a starting point")
     c.setFont("Helvetica", 8)
     c.setFillColor(colors.HexColor("#DCE7EC"))
-    c.drawString(margin + 14, 55, "It is educational and does not replace individualized medical advice.")
-    c.setFillColor(TEAL)
+    c.drawString(margin + 14, 63, "Educational information; review with a qualified health professional.")
+    c.setFillColor(colors.HexColor("#A6D9CF"))
     c.setFont("Helvetica-Bold", 8)
-    c.drawRightString(page_w - margin - 14, 63, f"{len(sources)} cited source{'s' if len(sources) != 1 else ''}")
+    link = compendium_url(context)
+    if link:
+        c.drawRightString(page_w - margin - 14, 48, "OPEN COMPENDIUMDB RECORD")
+        c.linkURL(link, (page_w - margin - 205, 43, page_w - margin - 12, 58), relative=0, thickness=0)
+    c.setFillColor(colors.HexColor("#DCE7EC"))
+    c.setFont("Helvetica", 6.5)
+    c.drawString(margin + 14, 47, "Illustration credit and license details: see images/ATTRIBUTION.md.")
     c.showPage()
-
-    # Page two: clear bibliography matching the source-led references in the examples.
-    c.setFillColor(PAPER)
-    c.rect(0, 0, page_w, page_h, fill=1, stroke=0)
-    c.setFillColor(NAVY)
-    c.rect(0, page_h - 112, page_w, 112, fill=1, stroke=0)
-    c.setFillColor(TEAL)
-    c.setFont("Helvetica-Bold", 8)
-    c.drawString(margin, page_h - 43, "SOURCE NOTES")
-    c.setFillColor(WHITE)
-    c.setFont("Helvetica-Bold", 23)
-    c.drawString(margin, page_h - 77, "Works cited")
-    c.setFillColor(colors.HexColor("#DCE7EC"))
-    c.setFont("Helvetica", 9)
-    c.drawString(margin, page_h - 96, disease)
-    y = page_h - 150
-    for index, source in enumerate(sources, 1):
-        c.setFillColor(WHITE)
-        c.setStrokeColor(colors.HexColor("#DEE7E5"))
-        c.roundRect(margin, y - 77, page_w - margin * 2, 64, 8, fill=1, stroke=1)
-        c.setFillColor(TEAL)
-        c.circle(margin + 20, y - 33, 10, fill=1, stroke=0)
-        c.setFillColor(WHITE)
-        c.setFont("Helvetica-Bold", 8)
-        c.drawCentredString(margin + 20, y - 36, str(index))
-        draw_paragraph(c, source["title"], margin + 39, y - 29, page_w - margin * 2 - 55,
-                       font="Helvetica-Bold", size=9, leading=11, max_lines=2)
-        url = source.get("url", "")
-        if url:
-            draw_paragraph(c, url, margin + 39, y - 53, page_w - margin * 2 - 55,
-                           size=7.5, leading=9, color=TEAL, max_lines=2)
-        y -= 78
-        if y < 110 and index < len(sources):
-            c.showPage()
-            c.setFillColor(PAPER)
-            c.rect(0, 0, page_w, page_h, fill=1, stroke=0)
-            y = page_h - 55
-    c.setFillColor(MUTED)
-    c.setFont("Helvetica", 8)
-    c.drawString(margin, 35, "Generated copy should be reviewed by a qualified human before distribution.")
     c.save()
 
 
@@ -398,6 +413,8 @@ def generate(disease: str, sources: list[dict[str, str]], content: dict[str, str
     database_context, database_sources = lookup_disease(disease)
     if database_context:
         disease = database_context["canonical_name"]
+        database_context["compendium_url"] = compendium_url(database_context)
+        database_context["illustration_filename"], database_context["illustration_label"] = choose_illustration(disease, database_context)
         aliases = list(aliases or []) + database_context["synonyms"] + [requested_disease]
     requested_slug = slugify(disease)
     alias_slugs = {requested_slug}
@@ -446,7 +463,7 @@ def generate(disease: str, sources: list[dict[str, str]], content: dict[str, str
     version_id = uuid.uuid4().hex
     filename = f"{slug}-v{version}-{version_id[:8]}.pdf"
     path = SHEET_DIR / filename
-    render_pdf(disease, content, sources, path)
+    render_pdf(disease, content, sources, path, database_context)
     conn.execute("INSERT INTO sheets(version_id,disease_name,slug,version,pdf_name,content_json,sources_json,instructions,state,human_reviewed,created_at,database_context_json) VALUES(?,?,?,?,?,?,?,?, 'ready',0,?,?)",
                  (version_id, disease, slug, version, filename, json.dumps(content, ensure_ascii=False),
                   json.dumps(sources, ensure_ascii=False), instructions, now(), json.dumps(database_context or {}, ensure_ascii=False)))

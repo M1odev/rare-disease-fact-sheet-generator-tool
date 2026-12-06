@@ -29,7 +29,7 @@ Example JSON request:
 
 The content field is optional. If omitted, the tool asks the configured OpenAI-compatible model to draft the four sections from the supplied excerpts and the local disease database record only. If the disease is already cached, the latest sheet is returned with cache_hit=true. The database's canonical name and synonyms (including abbreviations) are matched automatically and resolve to the same cached sheet. Set force_regenerate=true to create a new version. A new version is not human-approved.
 
-The JSON response includes pdf_url, review_url, version_id, sources, database_context (when matched), cache_hit, and review_status. The RAG response can show the PDF and link to /review/<slug>.
+The JSON response includes pdf_url, review_url, version_id, sources, database_context (when matched), compendium_url, cache_hit, and review_status. The RAG response can show the PDF and link to /review/<slug>.
 
 ## Run locally
 
@@ -44,7 +44,7 @@ For AI drafting, set API_KEY, AI_SERVER_URL (defaults to https://api.openai.com/
 
 ## Disease database
 
-The generator reads the original `share_v0` SQLite database in read-only mode from `data/rare_disease_db.sqlite`. The downloaded source database is kept locally and ignored by Git because it is about 230 MB. Set `FACTSHEET_DISEASE_DB` to another path if needed. The database lookup uses exact canonical names, database IDs, and exact synonyms; it supplies the full disease row plus linked genes, synonyms, advocacy organizations, and clinical-trial records to the drafting model. Relevant URLs from the database are included in the fact sheet's source notes. If the database is missing or has no exact match, the caller's retrieved RAG excerpts are used as the source of truth. If neither a database match nor source excerpts exist, generation stops with a clear error.
+The generator reads the original `share_v0` SQLite database in read-only mode from `data/rare_disease_db.sqlite`. The downloaded source database is kept locally and ignored by Git because it is about 230 MB. Set `FACTSHEET_DISEASE_DB` to another path if needed. The database lookup uses exact canonical names, database IDs, and exact synonyms; it supplies the full disease row plus linked genes, synonyms, advocacy organizations, and clinical-trial records to the drafting model. Matching records receive a direct CompendiumDB disease link in the PDF and review screen. Set `FACTSHEET_COMPENDIUM_URL_BASE` if the viewer domain changes. If the database is missing or has no exact match, the caller's retrieved RAG excerpts are used as the source of truth. If neither a database match nor source excerpts exist, generation stops with a clear error.
 
 For any matching disease, `sources` may be omitted. RAG excerpts remain useful for extra, current detail but must be passed as `{title, url, excerpt}` objects. A matching local database record is saved with each generated version so reviewers can see what the model used.
 
@@ -66,7 +66,7 @@ Reviewers can edit the four section fields before regenerating. If the copy is u
 
 ## Output design
 
-The PDF uses a calm, high-contrast two-page layout: a one-page overview with four scannable cards, followed by a separate works-cited page. This follows the concise sections and source list of the FOP and mitochondrial disease examples.
+The PDF is a single-page overview with four scannable cards, a relevant medical illustration, and a clickable link to the disease record in CompendiumDB. Retrieved source excerpts remain visible in the reviewer interface, rather than being printed as a works-cited page. The original project's 14-image library is in `images/`; `choose_illustration` selects a broad topic-matched image from the disease name and linked database fields. Attribution and license notes are in `images/ATTRIBUTION.md`.
 
 ## Cached sheets
 

@@ -10,6 +10,7 @@ A standalone catalog and shared fact-sheet review site. Users can search the com
 - Edit the four sections, add regeneration instructions, inspect prior versions and sources, and record a human review.
 - Switch between light and dark themes.
 - Give each generated sheet a model-selected pastel background theme, saved with that version. The tint applies to the page background only; the illustration keeps its original colors.
+- Choose relevant illustrations from 40 NIH BioArt vector entries across anatomy, genetics, blood, immune, eye, skin, and cellular topics. Original SVGs and renderer-ready PNGs are kept in `images/` with entry-level license notes.
 
 All sheets generated on one running instance are shared with its users. Mount persistent storage for `fact_sheets/` so generated PDFs, history, and review decisions survive restarts. Serve the site over HTTPS when it is reachable outside your computer, since BYOK keys are sent to the app server to make the model request.
 

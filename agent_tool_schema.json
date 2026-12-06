@@ -27,7 +27,7 @@
         },
         "content": {
           "type": "object",
-          "description": "Optional copy already drafted by the RAG model. When supplied, provide all four section values; each must be at most 24 words and 180 characters to fit the larger PDF text.",
+          "description": "Optional copy already drafted by the caller. When supplied, provide all four section values; each may be up to 360 characters. The selected layout may have a lower fit limit, so keep copy concise. The service validates layout fit and can retry model-drafted copy once if it overflows.",
           "properties": {
             "At a glance": { "type": "string" },
             "Common features": { "type": "string" },

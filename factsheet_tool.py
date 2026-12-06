@@ -18,7 +18,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
@@ -37,8 +37,12 @@ SECTIONS = ("At a glance", "Common features", "Diagnosis", "Care and support")
 MAX_SOURCES = 12
 MAX_SOURCE_CHARS = 4000
 MAX_INSTRUCTIONS = 2000
-MAX_SECTION_WORDS = 24
-MAX_SECTION_CHARS = 180
+MAX_SECTION_CHARS = 360
+TEMPLATES = {
+    "editorial": "Clinical snapshot",
+    "systems-map": "Systems map",
+    "patient-pathway": "Patient pathway",
+}
 
 NAVY = colors.HexColor("#142B45")
 TEAL = colors.HexColor("#1D7A78")
@@ -49,16 +53,33 @@ PAPER = colors.HexColor("#F6F8F7")
 CORAL = colors.HexColor("#D97861")
 WHITE = colors.white
 
-THEME_COLORS = {
-    "classic": "#F6F8F7",
-    "sage": "#EEF5EF",
-    "sky": "#EEF4FA",
-    "lavender": "#F2EFF8",
-    "rose": "#FAEFED",
-    "sand": "#F7F2E8",
-    "aqua": "#EAF4F3",
-    "peach": "#FBF0E7",
-    "mint": "#EDF6F2",
+PANEL_THEMES = {
+    "ocean": {"color": "#285A72", "label": "Ocean"},
+    "evergreen": {"color": "#2F6256", "label": "Evergreen"},
+    "indigo": {"color": "#464D78", "label": "Indigo"},
+    "plum": {"color": "#624D70", "label": "Plum"},
+    "slate": {"color": "#3B556B", "label": "Slate"},
+    "terracotta": {"color": "#7C5149", "label": "Terracotta"},
+    "teal": {"color": "#286766", "label": "Teal"},
+    "cobalt": {"color": "#315A7A", "label": "Cobalt"},
+}
+
+LEGACY_BACKGROUND_THEMES = {
+    "classic": {"color": "#F6F8F7", "label": "Classic"},
+    "sage": {"color": "#EEF5EF", "label": "Sage"},
+    "sky": {"color": "#EEF4FA", "label": "Sky"},
+    "lavender": {"color": "#F2EFF8", "label": "Lavender"},
+    "rose": {"color": "#FAEFED", "label": "Rose"},
+    "sand": {"color": "#F7F2E8", "label": "Sand"},
+    "aqua": {"color": "#EAF4F3", "label": "Aqua"},
+    "peach": {"color": "#FBF0E7", "label": "Peach"},
+    "mint": {"color": "#EDF6F2", "label": "Mint"},
+}
+
+LEGACY_THEME_MAP = {
+    "classic": "ocean", "sage": "evergreen", "sky": "cobalt",
+    "lavender": "indigo", "rose": "terracotta", "sand": "slate",
+    "aqua": "teal", "peach": "terracotta", "mint": "evergreen",
 }
 
 
@@ -66,34 +87,56 @@ def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def normalize_api_base_url(value: str | None) -> str:
+    base = (value or os.environ.get("AI_SERVER_URL", "https://api.openai.com/v1")).strip().rstrip("/")
+    if len(base) > 300:
+        raise ValueError("Provider endpoint must be 300 characters or fewer.")
+    try:
+        parsed = urlsplit(base)
+        _ = parsed.port
+    except ValueError as exc:
+        raise ValueError("Enter a valid provider endpoint URL.") from exc
+    if (parsed.scheme.lower() != "https" or not parsed.hostname or parsed.username or parsed.password
+            or parsed.query or parsed.fragment):
+        raise ValueError("Provider endpoint must be an HTTPS base URL without credentials, query, or fragment.")
+    return base
+
+
+def normalize_model_name(value: str | None) -> str:
+    model = (value or os.environ.get("AI_TEXT_MODEL", "gpt-4o-mini")).strip()
+    if not model or len(model) > 120:
+        raise ValueError("Model name must be between 1 and 120 characters.")
+    return model
+
+
 def normalize_theme(value: Any = None, disease: str = "") -> dict[str, str]:
-    """Accept a named pastel theme or a subtle hex tint; fall back consistently."""
-    aliases = {"green": "sage", "blue": "sky", "purple": "lavender", "pink": "rose",
-               "gold": "sand", "teal": "aqua", "warm": "peach"}
+    """Choose a contrast-safe tint for the major blue panels, never the page paper."""
+    aliases = {"green": "evergreen", "blue": "ocean", "purple": "indigo",
+               "pink": "terracotta", "warm": "terracotta"}
     name = ""
-    color = ""
     if isinstance(value, dict):
-        name = str(value.get("name") or value.get("theme") or "").strip().casefold()
-        color = str(value.get("color") or value.get("background_tint") or value.get("background_color") or "").strip()
+        name = str(value.get("name") or value.get("theme") or value.get("panel_tint") or "").strip().casefold()
     elif isinstance(value, str):
-        raw = value.strip()
-        if raw.startswith("#"):
-            color = raw
-        else:
-            name = raw.casefold()
+        name = value.strip().casefold()
     name = aliases.get(name, name)
-    if name in THEME_COLORS:
-        return {"name": name.title(), "color": THEME_COLORS[name]}
+    name = LEGACY_THEME_MAP.get(name, name)
+    if name not in PANEL_THEMES:
+        options = sorted(PANEL_THEMES)
+        name = options[int.from_bytes(hashlib.sha256(disease.casefold().encode()).digest()[:2], "big") % len(options)]
+    return {"name": PANEL_THEMES[name]["label"], "color": PANEL_THEMES[name]["color"]}
+
+
+def normalize_legacy_background(value: Any, disease: str = "") -> dict[str, str]:
+    """Keep the original appearance label for PDFs created before panel tints."""
+    name = str(value.get("name") or value.get("theme") or "").strip().casefold() if isinstance(value, dict) else ""
+    color = str(value.get("color") or value.get("background_tint") or "").strip() if isinstance(value, dict) else ""
+    if name in LEGACY_BACKGROUND_THEMES:
+        return {"name": LEGACY_BACKGROUND_THEMES[name]["label"], "color": LEGACY_BACKGROUND_THEMES[name]["color"]}
     if re.fullmatch(r"#[0-9a-fA-F]{6}", color):
         rgb = tuple(int(color[i:i + 2], 16) for i in (1, 3, 5))
         if min(rgb) >= 225 and max(rgb) - min(rgb) <= 55:
-            color = color.upper()
-            preset = next((label for label, tint in THEME_COLORS.items() if tint == color), None)
-            label = preset.title() if preset else (name[:24].title() if name else "Custom Tint")
-            return {"name": label, "color": color}
-    fallbacks = [key for key in sorted(THEME_COLORS) if key != "classic"]
-    fallback = fallbacks[int.from_bytes(hashlib.sha256(disease.casefold().encode()).digest()[:2], "big") % len(fallbacks)]
-    return {"name": fallback.title(), "color": THEME_COLORS[fallback]}
+            return {"name": name[:24].title() if name else "Custom Tint", "color": color.upper()}
+    return {"name": "Classic", "color": LEGACY_BACKGROUND_THEMES["classic"]["color"]}
 
 
 def slugify(value: str) -> str:
@@ -135,8 +178,6 @@ def normalize_content(value: Any) -> dict[str, str] | None:
             raise ValueError(f"content is missing the '{key}' section.")
         if len(body) > MAX_SECTION_CHARS:
             raise ValueError(f"The '{key}' section is too long ({MAX_SECTION_CHARS} characters maximum).")
-        if len(body.split()) > MAX_SECTION_WORDS:
-            raise ValueError(f"The '{key}' section is too long ({MAX_SECTION_WORDS} words maximum).")
         content[key] = body
     return content
 
@@ -153,13 +194,19 @@ def db() -> sqlite3.Connection:
         state TEXT NOT NULL DEFAULT 'ready', human_reviewed INTEGER NOT NULL DEFAULT 0,
         reviewer TEXT, created_at TEXT NOT NULL, reviewed_at TEXT,
         database_context_json TEXT NOT NULL DEFAULT '{}',
-        theme_json TEXT NOT NULL DEFAULT '{"name":"Classic","color":"#F6F8F7"}'
+        theme_json TEXT NOT NULL DEFAULT '{"name":"Classic","color":"#F6F8F7"}',
+        template_name TEXT NOT NULL DEFAULT 'editorial',
+        design_json TEXT NOT NULL DEFAULT '{}'
     )""")
     columns = {row[1] for row in conn.execute("PRAGMA table_info(sheets)")}
     if "database_context_json" not in columns:
         conn.execute("ALTER TABLE sheets ADD COLUMN database_context_json TEXT NOT NULL DEFAULT '{}'")
     if "theme_json" not in columns:
         conn.execute("ALTER TABLE sheets ADD COLUMN theme_json TEXT NOT NULL DEFAULT '{\"name\":\"Classic\",\"color\":\"#F6F8F7\"}'")
+    if "template_name" not in columns:
+        conn.execute("ALTER TABLE sheets ADD COLUMN template_name TEXT NOT NULL DEFAULT 'editorial'")
+    if "design_json" not in columns:
+        conn.execute("ALTER TABLE sheets ADD COLUMN design_json TEXT NOT NULL DEFAULT '{}'")
     conn.execute("CREATE INDEX IF NOT EXISTS sheets_by_slug ON sheets(slug, version DESC)")
     conn.execute("""CREATE TABLE IF NOT EXISTS sheet_aliases(
         alias_slug TEXT PRIMARY KEY, slug TEXT NOT NULL
@@ -179,7 +226,20 @@ def public_row(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
     item["sources"] = json.loads(item.pop("sources_json"))
     item["content"] = json.loads(item.pop("content_json"))
     item["database_context"] = json.loads(item.pop("database_context_json", "{}"))
-    item["theme"] = normalize_theme(json.loads(item.pop("theme_json", "{}")), item.get("disease_name", ""))
+    raw_theme = json.loads(item.pop("theme_json", "{}"))
+    item["design"] = json.loads(item.pop("design_json", "{}"))
+    if not isinstance(item["design"], dict):
+        item["design"] = {}
+    if item["design"].get("panel_tint"):
+        item["theme"] = normalize_theme(item["design"]["panel_tint"], item.get("disease_name", ""))
+    elif item["design"]:
+        item["theme"] = normalize_theme(raw_theme, item.get("disease_name", ""))
+    else:
+        item["theme"] = normalize_legacy_background(raw_theme, item.get("disease_name", ""))
+    item["template_name"] = item.get("template_name", "editorial")
+    if item["template_name"] not in TEMPLATES:
+        item["template_name"] = "editorial"
+    item["template_label"] = TEMPLATES[item["template_name"]]
     item["human_reviewed"] = bool(item["human_reviewed"])
     item["pdf_url"] = f"/api/sheets/{item['slug']}/pdf/{item['version_id']}"
     item["review_url"] = "/"
@@ -206,7 +266,7 @@ def choose_illustration(disease: str, context: dict[str, Any] | None) -> tuple[s
             ("bioart_png/bioart-000056-bone-marrow.png", "BONE MARROW"),
             ("bioart_png/bioart-000519-human-anatomy.png", "SKELETAL SYSTEM"),
         ]),
-        (("mitochond",), "DamagedMitochondria0001.png", "MITOCHONDRIA"),
+        (("mitochond",), [("DamagedMitochondria0001.png", "MITOCHONDRIA")]),
         (("retina", "retinal", "cone cell", "vision", "ocular", "eye", "macular"), [
             ("bioart_png/bioart-000210-human-cone-cell.png", "EYE"),
             ("bioart_png/bioart-000211-human-cone-cells.png", "EYE"),
@@ -244,7 +304,7 @@ def choose_illustration(disease: str, context: dict[str, Any] | None) -> tuple[s
             ("bioart_png/bioart-000017-antibody.png", "ANTIBODY"),
         ]),
         (("cell death", "apoptos"), [("bioart_png/bioart-000071-cell-death.png", "CELLULAR PROCESS")]),
-        (("lysosom", "storage disease"), "Lysosomes0001.png", "CELLULAR PROCESS"),
+        (("lysosom", "storage disease"), [("Lysosomes0001.png", "CELLULAR PROCESS")]),
         (("golgi",), [("bioart_png/bioart-000627-disrupted-golgi.png", "CELLULAR PROCESS")]),
         (("gene", "genetic", "chromosom", "dna", "rna", "mutation", "protein", "molecular"), [
             ("bioart_png/bioart-000124-dna-strand.png", "GENETICS"),
@@ -258,7 +318,7 @@ def choose_illustration(disease: str, context: dict[str, Any] | None) -> tuple[s
             ("bioart_png/bioart-000119-chromosome-genes-highlighted.png", "CHROMOSOMES"),
             ("bioart_png/bioart-000452-rna.png", "RNA"),
         ]),
-        (("virus", "viral", "infection"), "EnvelopedVirus0001.png", "VIRAL"),
+        (("virus", "viral", "infection"), [("EnvelopedVirus0001.png", "VIRAL")]),
     ]
     for terms, illustration in rules:
         if any(term in haystack for term in terms):
@@ -402,38 +462,21 @@ def latest(slug: str) -> dict[str, Any] | None:
     return public_row(row) if row else None
 
 
-def call_model(disease: str, sources: list[dict[str, str]], instructions: str = "",
-               database_context: dict[str, Any] | None = None, api_key: str | None = None) -> tuple[dict[str, str], dict[str, str]]:
+def call_json_model(prompt: dict[str, Any], system_prompt: str, api_key: str,
+                    api_base_url: str | None, model_name: str | None,
+                    temperature: float = 0.25) -> dict[str, Any]:
     api_key = (api_key or "").strip()
     if not api_key:
-        raise RuntimeError("No content was supplied and API_KEY is not configured.")
-    base = os.environ.get("AI_SERVER_URL", "https://api.openai.com/v1").rstrip("/")
+        raise RuntimeError("A provider API key is required for model generation.")
+    base = normalize_api_base_url(api_base_url)
     endpoint = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
-    model = os.environ.get("AI_TEXT_MODEL", "gpt-4o-mini")
-    prompt = {
-        "disease": disease,
-        "retrieved_sources": sources,
-        "curated_disease_database_record": database_context or {},
-        "revision_instructions": instructions,
-        "sections": list(SECTIONS),
-        "theme_choices": {k: v for k, v in THEME_COLORS.items() if k != "classic"},
-        "constraints": [
-            "Use only the supplied source excerpts and curated disease database record. Do not use outside knowledge or infer missing details.",
-            "If a section is not supported, say that the supplied sources do not describe it.",
-            "Use plain language suitable for a general audience; this is educational material, not medical advice.",
-            f"Be concise: use no more than {MAX_SECTION_WORDS} words or {MAX_SECTION_CHARS} characters per section; write 1 to 2 short sentences or 2 to 3 brief bullets.",
-            "Return one JSON object with exactly two top-level keys: sections and theme.",
-            "The sections value must be an object with exactly the requested section names.",
-            "The theme value must be an object with a name and color, choosing one of the provided theme choices, or a single hex color from the same subtle pastel range.",
-            "Choose the background tint based on the disease's broad topic or biology as a decorative design choice only. Do not tint or describe the illustration, and do not make medical claims based on color.",
-        ],
-    }
+    model = normalize_model_name(model_name)
     body = json.dumps({
         "model": model,
-        "temperature": 0.25,
+        "temperature": temperature,
         "response_format": {"type": "json_object"},
         "messages": [
-            {"role": "system", "content": "Write careful, source-grounded educational copy. Return valid JSON only."},
+            {"role": "system", "content": system_prompt},
             {"role": "user", "content": json.dumps(prompt, ensure_ascii=False)},
         ],
     }).encode()
@@ -457,13 +500,125 @@ def call_model(disease: str, sources: list[dict[str, str]], instructions: str = 
         raise RuntimeError("AI service returned invalid JSON content.") from exc
     if not isinstance(result, dict):
         raise RuntimeError("AI service returned JSON in an unsupported format.")
-    if isinstance(result.get("sections"), dict):
-        section_values = result["sections"]
-        theme_value = result.get("theme")
+    return result
+
+
+def call_model(disease: str, sources: list[dict[str, str]], instructions: str = "",
+               database_context: dict[str, Any] | None = None, api_key: str | None = None,
+               api_base_url: str | None = None, model_name: str | None = None,
+               repair_error: str | None = None,
+               draft_sections: dict[str, str] | None = None) -> dict[str, str]:
+    prompt = {
+        "disease": disease,
+        "retrieved_sources": sources,
+        "curated_disease_database_record": database_context or {},
+        "revision_instructions": instructions,
+        "sections": list(SECTIONS),
+        "constraints": [
+            "Use only the supplied source excerpts and curated disease database record. Do not use outside knowledge or infer missing details.",
+            "If a section is not supported, say that the supplied sources do not describe it.",
+            "Use plain language suitable for a general audience; this is educational material, not medical advice.",
+            f"Use no more than {MAX_SECTION_CHARS} characters per section. Use plain, well-paced copy in up to 3 short sentences or 3 to 5 concise bullets when the source record supports that much detail.",
+            "Return one JSON object with exactly one top-level key: sections.",
+            "The sections value must be an object with exactly the requested section names.",
+        ],
+    }
+    if repair_error:
+        prompt["renderer_or_validation_error"] = repair_error
+        prompt["draft_sections_to_correct"] = draft_sections or {}
+        prompt["constraints"].extend([
+            "Correct the supplied renderer or validation error in the draft sections.",
+            "Preserve the draft's supported meaning and the source-grounding rules while making the smallest changes needed to fit.",
+            "Pay particular attention to any section named in the error; do not exceed the character limit or repeat the same fit failure.",
+        ])
+    result = call_json_model(prompt, "Write careful, source-grounded educational copy. Return valid JSON only.",
+                             str(api_key or ""), api_base_url, model_name, 0.25)
+    section_values = result.get("sections") if isinstance(result.get("sections"), dict) else result
+    return normalize_content(section_values) or {}
+
+
+def design_fallback(disease: str) -> dict[str, Any]:
+    """Stable visual choice used only when callers supply copy without a model key."""
+    seed = int.from_bytes(hashlib.sha256(disease.casefold().encode()).digest()[:2], "big")
+    layouts = list(TEMPLATES)
+    shift = seed % len(layouts)
+    ranking = layouts[shift:] + layouts[:shift]
+    themes = sorted(PANEL_THEMES)
+    return {"template_name": ranking[0], "template_preference": ranking[0], "template_ranking": ranking,
+            "panel_tint": normalize_theme(themes[(seed // len(layouts)) % len(themes)], disease)}
+
+
+def call_design_model(disease: str, content: dict[str, str], database_context: dict[str, Any] | None,
+                      api_key: str, api_base_url: str | None = None,
+                      model_name: str | None = None) -> dict[str, Any]:
+    prompt = {
+        "disease": disease,
+        "curated_disease_database_record": database_context or {},
+        "fact_sheet_sections": content,
+        "layout_choices": TEMPLATES,
+        "panel_tint_choices": {key: item["color"] for key, item in PANEL_THEMES.items()},
+        "design_constraints": [
+            "Choose a layout and panel tint that suit the disease and the content's emphasis.",
+            "The layout changes composition only; the provided section content must remain intact.",
+            "Choose a tint from the provided palette only. These colors are applied to large colored panels with white text, so do not invent a color.",
+            "Use disease biology only as a visual association. Do not make or imply a medical claim through the design.",
+            "Return exactly the keys template_ranking and panel_tint.",
+            "template_ranking must list all three layout IDs exactly once, ordered from most to least suitable.",
+        ],
+    }
+    result = call_json_model(prompt,
+        "You are the visual design director for accessible rare-disease fact sheets. Make design choices only; do not rewrite the clinical copy. Return valid JSON only.",
+        api_key, api_base_url, model_name, 0.45)
+    def template_key(value: Any) -> str:
+        candidate = str(value).strip()
+        if candidate in TEMPLATES:
+            return candidate
+        return next((key for key, label in TEMPLATES.items()
+                     if label.casefold() == candidate.casefold()), "")
+
+    raw_ranking = result.get("template_ranking")
+    if isinstance(raw_ranking, list):
+        ranking = [template_key(value) for value in raw_ranking]
+        if len(ranking) != len(TEMPLATES) or set(ranking) != set(TEMPLATES):
+            raise RuntimeError("AI design step returned an invalid layout ranking.")
     else:
-        section_values = {key: result.get(key) for key in SECTIONS}
-        theme_value = result.get("theme") or result.get("background_color") or result.get("color")
-    return normalize_content(section_values) or {}, normalize_theme(theme_value, disease)
+        preferred = template_key(result.get("template_name", ""))
+        if not preferred:
+            raise RuntimeError("AI design step returned an unsupported fact-sheet layout.")
+        ranking = [preferred, *(key for key in TEMPLATES if key != preferred)]
+    panel_tint = str(result.get("panel_tint", "")).strip().casefold()
+    panel_tint = next((key for key, item in PANEL_THEMES.items()
+                       if item["color"].casefold() == panel_tint), panel_tint)
+    if panel_tint not in PANEL_THEMES:
+        raise RuntimeError("AI design step returned an unsupported panel tint.")
+    theme = normalize_theme(panel_tint, disease)
+    return {**result, "template_name": ranking[0], "template_preference": ranking[0],
+            "template_ranking": ranking, "panel_tint": theme}
+
+
+def balance_template_choice(design: dict[str, Any], disease: str) -> dict[str, Any]:
+    """Honor model ranking while choosing the least-used layout in recent model-designed sheets."""
+    conn = db()
+    rows = conn.execute(
+        "SELECT template_name FROM sheets WHERE design_json <> '{}' ORDER BY rowid DESC LIMIT 30"
+    ).fetchall()
+    conn.close()
+    counts = {name: 0 for name in TEMPLATES}
+    for row in rows:
+        if row["template_name"] in counts:
+            counts[row["template_name"]] += 1
+    minimum = min(counts.values())
+    underused = {name for name, count in counts.items() if count == minimum}
+    ranking = design.get("template_ranking")
+    if not isinstance(ranking, list) or set(ranking) != set(TEMPLATES):
+        preference = design.get("template_preference") or design.get("template_name")
+        ranking = [preference, *(name for name in TEMPLATES if name != preference)]
+    selected = next((name for name in ranking if name in underused), None)
+    if selected is None:
+        seed = int.from_bytes(hashlib.sha256(f"{disease.casefold()}:{len(rows)}".encode()).digest()[:2], "big")
+        selected = sorted(underused)[seed % len(underused)]
+    return {**design, "template_preference": ranking[0], "template_name": selected,
+            "template_ranking": ranking}
 
 
 def draw_paragraph(c: Canvas, text: str, x: float, y: float, width: float,
@@ -482,101 +637,158 @@ def draw_paragraph(c: Canvas, text: str, x: float, y: float, width: float,
 
 
 def render_pdf(disease: str, content: dict[str, str], sources: list[dict[str, str]], path: Path,
-               context: dict[str, Any] | None = None,
-               theme: dict[str, str] | str | None = None) -> None:
+               context: dict[str, Any] | None = None, theme: dict[str, str] | str | None = None,
+               template_name: str = "editorial") -> None:
     page_w, page_h = A4
     margin = 44
+    template_name = template_name if template_name in TEMPLATES else "editorial"
     c = Canvas(str(path), pagesize=A4, pageCompression=1)
     c.setTitle(f"{disease} | Rare Disease Fact Sheet")
     c.setAuthor("Rare Disease Fact Sheet Generator")
-    c.setSubject("Educational rare disease fact sheet")
-
-    # Tint only the page paper; white content cards and the illustration stay unchanged.
+    c.setSubject(f"Educational rare disease fact sheet - {TEMPLATES[template_name]}")
     selected_theme = normalize_theme(theme, disease)
-    c.setFillColor(colors.HexColor(selected_theme["color"]))
+    panel_fill = colors.HexColor(selected_theme["color"])
+    c.setFillColor(PAPER)
     c.rect(0, 0, page_w, page_h, fill=1, stroke=0)
-    c.setFillColor(NAVY)
-    c.roundRect(24, page_h - 218, page_w - 48, 194, 16, fill=1, stroke=0)
-    c.setFillColor(TEAL)
-    c.roundRect(margin, page_h - 68, 112, 22, 11, fill=1, stroke=0)
-    c.setFillColor(WHITE)
-    c.setFont("Helvetica-Bold", 8)
-    c.drawCentredString(margin + 56, page_h - 60.5, "DISEASE BRIEF")
-    c.setFillColor(colors.HexColor("#C7D9E5"))
-    c.setFont("Helvetica", 9)
-    c.drawRightString(page_w - margin, page_h - 60, "PLAIN-LANGUAGE GUIDE")
 
     filename, image_label = choose_illustration(disease, context)
     image_path = IMAGE_DIR / filename
-    image_box = (page_w - margin - 116, page_h - 194, 98, 116)
-    if image_path.is_file():
-        c.setFillColor(colors.HexColor("#213C55"))
-        c.roundRect(image_box[0] - 8, image_box[1] - 8, image_box[2] + 16, image_box[3] + 25, 10, fill=1, stroke=0)
-        c.drawImage(ImageReader(str(image_path)), image_box[0], image_box[1], image_box[2], image_box[3],
-                    preserveAspectRatio=True, anchor="c", mask="auto")
-        c.setFillColor(colors.HexColor("#DCE7EC"))
-        c.setFont("Helvetica-Bold", 6.5)
-        c.drawCentredString(image_box[0] + image_box[2] / 2, image_box[1] - 1, image_label)
-    title_width = page_w - margin * 2 - (126 if image_path.is_file() else 0)
-    title_size = 29
-    while stringWidth(disease, "Helvetica-Bold", title_size) > title_width:
-        title_size -= 1
-    c.setFillColor(WHITE)
-    c.setFont("Helvetica-Bold", title_size)
-    c.drawString(margin, page_h - 112, disease)
-    c.setFillColor(colors.HexColor("#DCE7EC"))
-    c.setFont("Helvetica", 11)
-    c.drawString(margin, page_h - 139, "A concise, plain-language overview")
-    c.setStrokeColor(colors.HexColor("#476176"))
-    c.line(margin, page_h - 161, page_w - margin - (126 if image_path.is_file() else 0), page_h - 161)
-    draw_paragraph(c, "Information sheet • Review with a qualified health professional", margin, page_h - 193,
-                   page_w - margin * 2 - 70, size=9, leading=11, color=colors.HexColor("#DCE7EC"), max_lines=1)
 
-    top = page_h - 247
-    gutter = 16
-    col_w = (page_w - margin * 2 - gutter) / 2
-    box_h = 170
-    card_data = [
-        ("01", "At a glance", content["At a glance"], 0, top),
-        ("02", "Common features", content["Common features"], 1, top),
-        ("03", "Diagnosis", content["Diagnosis"], 0, top - box_h - 15),
-        ("04", "Care and support", content["Care and support"], 1, top - box_h - 15),
-    ]
-    for number, heading, body, col, card_top in card_data:
-        x = margin + col * (col_w + gutter)
-        y = card_top - box_h
+    def image_in(box: tuple[float, float, float, float], label: bool = True) -> None:
+        x, y, w, h = box
+        c.setFillColor(panel_fill)
+        c.roundRect(x - 8, y - 8, w + 16, h + (25 if label else 16), 10, fill=1, stroke=0)
+        if image_path.is_file():
+            c.drawImage(ImageReader(str(image_path)), x, y, w, h, preserveAspectRatio=True, anchor="c", mask="auto")
+        if label:
+            c.setFillColor(colors.HexColor("#DCE7EC"))
+            c.setFont("Helvetica-Bold", 6.5)
+            c.drawCentredString(x + w / 2, y - 1, image_label)
+
+    def header(title_y: float, image_box: tuple[float, float, float, float] | None,
+               tagline: str = "A concise, plain-language overview") -> None:
+        title_width = page_w - margin * 2 - (image_box[2] + 28 if image_box else 0)
+        title_size = 29
+        while title_size > 15 and stringWidth(disease, "Helvetica-Bold", title_size) > title_width:
+            title_size -= 1
+        c.setFillColor(WHITE)
+        c.setFont("Helvetica-Bold", title_size)
+        c.drawString(margin, title_y, disease)
+        c.setFillColor(colors.HexColor("#DCE7EC"))
+        c.setFont("Helvetica", 11)
+        c.drawString(margin, title_y - 27, tagline)
+
+    def card(number: str, heading: str, body: str, x: float, top: float, w: float, h: float,
+             accent: colors.Color = MINT, body_size: float = 11, max_lines: int = 5,
+             body_offset: float = 60, body_leading: float | None = None) -> None:
         c.setFillColor(WHITE)
         c.setStrokeColor(colors.HexColor("#DEE7E5"))
-        c.roundRect(x, y, col_w, box_h, 11, fill=1, stroke=1)
-        c.setFillColor(MINT)
-        c.circle(x + 23, card_top - 25, 12, fill=1, stroke=0)
+        c.roundRect(x, top - h, w, h, 11, fill=1, stroke=1)
+        c.setFillColor(accent)
+        c.circle(x + 22, top - 23, 11, fill=1, stroke=0)
         c.setFillColor(TEAL)
-        c.setFont("Helvetica-Bold", 8)
-        c.drawCentredString(x + 23, card_top - 28, number)
-        c.setFillColor(NAVY)
-        c.setFont("Helvetica-Bold", 12)
-        c.drawString(x + 42, card_top - 29, heading)
+        c.setFont("Helvetica-Bold", 7.5)
+        c.drawCentredString(x + 22, top - 26, number)
+        c.setFillColor(panel_fill)
+        c.setFont("Helvetica-Bold", 11)
+        c.drawString(x + 40, top - 27, heading)
         c.setStrokeColor(colors.HexColor("#E7ECEB"))
-        c.line(x + 15, card_top - 48, x + col_w - 15, card_top - 48)
-        draw_paragraph(c, body, x + 16, card_top - 69, col_w - 32, size=12, leading=16, max_lines=6)
+        c.line(x + 14, top - 44, x + w - 14, top - 44)
+        try:
+            draw_paragraph(c, body, x + 15, top - body_offset, w - 30, size=body_size,
+                           leading=body_leading or body_size + 3, max_lines=max_lines)
+        except ValueError as exc:
+            raise ValueError(f"The '{heading}' section does not fit the {TEMPLATES[template_name]} layout: {exc}") from exc
 
-    c.setFillColor(NAVY)
-    c.roundRect(margin, 38, page_w - margin * 2, 58, 9, fill=1, stroke=0)
-    c.setFillColor(WHITE)
-    c.setFont("Helvetica-Bold", 9)
-    c.drawString(margin + 14, 77, "Use this sheet as a starting point")
-    c.setFont("Helvetica", 8)
-    c.setFillColor(colors.HexColor("#DCE7EC"))
-    c.drawString(margin + 14, 63, "Educational information; review with a qualified health professional.")
-    c.setFillColor(colors.HexColor("#A6D9CF"))
-    c.setFont("Helvetica-Bold", 8)
-    link = compendium_url(context)
-    if link:
-        c.drawRightString(page_w - margin - 14, 48, "OPEN COMPENDIUMDB RECORD")
-        c.linkURL(link, (page_w - margin - 205, 43, page_w - margin - 12, 58), relative=0, thickness=0)
-    c.setFillColor(colors.HexColor("#DCE7EC"))
-    c.setFont("Helvetica", 6.5)
-    c.drawString(margin + 14, 47, "Illustration credit and license details: see images/ATTRIBUTION.md.")
+    def footer() -> None:
+        link = compendium_url(context)
+        c.setFillColor(panel_fill)
+        c.roundRect(margin, 30, page_w - margin * 2, 51, 9, fill=1, stroke=0)
+        c.setFillColor(WHITE)
+        c.setFont("Helvetica-Bold", 8.5)
+        c.drawString(margin + 13, 64, "Use this sheet as a starting point")
+        c.setFillColor(colors.HexColor("#DCE7EC"))
+        c.setFont("Helvetica", 7.5)
+        c.drawString(margin + 13, 50, "Educational information; review with a qualified health professional.")
+        c.setFillColor(colors.HexColor("#A6D9CF"))
+        c.setFont("Helvetica-Bold", 7)
+        c.drawString(margin + 13, 38, "Illustration details: images/ATTRIBUTION.md")
+        if link:
+            c.drawRightString(page_w - margin - 13, 38, "OPEN COMPENDIUMDB RECORD")
+            c.linkURL(link, (page_w - margin - 185, 32, page_w - margin - 10, 47), relative=0, thickness=0)
+
+    if template_name == "editorial":
+        c.setFillColor(panel_fill)
+        c.roundRect(24, page_h - 218, page_w - 48, 194, 16, fill=1, stroke=0)
+        c.setFillColor(TEAL)
+        c.roundRect(margin, page_h - 68, 112, 22, 11, fill=1, stroke=0)
+        c.setFillColor(WHITE)
+        c.setFont("Helvetica-Bold", 8)
+        c.drawCentredString(margin + 56, page_h - 60.5, "DISEASE BRIEF")
+        c.setFillColor(colors.HexColor("#C7D9E5"))
+        c.setFont("Helvetica", 9)
+        c.drawRightString(page_w - margin, page_h - 60, "PLAIN-LANGUAGE GUIDE")
+        image_box = (page_w - margin - 116, page_h - 206, 98, 128)
+        if image_path.is_file():
+            image_in(image_box)
+        header(page_h - 112, image_box if image_path.is_file() else None)
+        c.setFillColor(colors.HexColor("#476176"))
+        c.setStrokeColor(colors.HexColor("#476176"))
+        c.line(margin, page_h - 161, page_w - margin - (126 if image_path.is_file() else 0), page_h - 161)
+        draw_paragraph(c, "Information sheet • Review with a qualified health professional", margin, page_h - 193,
+                       page_w - margin * 2 - 70, size=9, leading=11, color=colors.HexColor("#DCE7EC"), max_lines=1)
+        top, gutter = page_h - 247, 15
+        col_w, box_h = (page_w - margin * 2 - gutter) / 2, 190
+        placements = [("01", SECTIONS[0], 0, top), ("02", SECTIONS[1], 1, top),
+                      ("03", SECTIONS[2], 0, top - box_h - gutter), ("04", SECTIONS[3], 1, top - box_h - gutter)]
+        for number, heading_text, col, card_top in placements:
+            card(number, heading_text, content[heading_text], margin + col * (col_w + gutter), card_top,
+                 col_w, box_h, body_size=10.5, max_lines=9, body_offset=60, body_leading=13.5)
+    elif template_name == "systems-map":
+        c.setFillColor(panel_fill)
+        c.roundRect(24, page_h - 160, page_w - 48, 136, 16, fill=1, stroke=0)
+        c.setFillColor(TEAL)
+        c.roundRect(margin, page_h - 57, 112, 20, 10, fill=1, stroke=0)
+        c.setFillColor(WHITE)
+        c.setFont("Helvetica-Bold", 8)
+        c.drawCentredString(margin + 56, page_h - 50.5, "SYSTEMS MAP")
+        header(page_h - 94, None, "How the condition connects across the body")
+        left_x, body_top = margin, page_h - 183
+        c.setFillColor(panel_fill)
+        c.roundRect(left_x, body_top - 374, 150, 374, 13, fill=1, stroke=0)
+        if image_path.is_file():
+            c.drawImage(ImageReader(str(image_path)), left_x + 7, body_top - 330, 136, 300,
+                        preserveAspectRatio=True, anchor="c", mask="auto")
+        c.setFillColor(colors.HexColor("#DCE7EC"))
+        c.setFont("Helvetica-Bold", 7)
+        c.drawCentredString(left_x + 75, body_top - 345, image_label)
+        c.setFillColor(colors.HexColor("#A6D9CF"))
+        c.setFont("Helvetica", 7)
+        c.drawCentredString(left_x + 75, body_top - 360, "ILLUSTRATIVE IMAGE")
+        x, w, h, gap = 210, page_w - 254, 132, 9
+        for index, heading_text in enumerate(SECTIONS):
+            top = body_top - index * (h + gap)
+            card(f"0{index + 1}", heading_text, content[heading_text], x, top, w, h,
+                 accent=colors.HexColor("#DFEFEB") if index % 2 == 0 else colors.HexColor("#E8EDF6"),
+                 body_size=10.5, max_lines=6, body_offset=56, body_leading=13.2)
+    else:  # patient-pathway
+        c.setFillColor(NAVY)
+        c.roundRect(24, page_h - 169, page_w - 48, 145, 16, fill=1, stroke=0)
+        if image_path.is_file():
+            image_in((page_w - margin - 116, page_h - 160, 100, 100))
+        header(page_h - 85, (0, 0, 128, 0) if image_path.is_file() else None,
+               "A patient-friendly guide from first signs to support")
+        card("01", "At a glance", content[SECTIONS[0]], margin, page_h - 192, page_w - 2 * margin, 120,
+             accent=colors.HexColor("#F5E8CC"), body_size=11, max_lines=4)
+        pathway = [("02", SECTIONS[1]), ("03", SECTIONS[2]), ("04", SECTIONS[3])]
+        x, w, h, gap = margin, page_w - 2 * margin, 130, 10
+        for index, (number, heading_text) in enumerate(pathway):
+            top = page_h - 330 - index * (h + gap)
+            card(number, heading_text, content[heading_text], x, top, w, h,
+                 accent=(colors.HexColor("#DDF0E9"), colors.HexColor("#E5ECF7"), colors.HexColor("#F4E5E0"))[index],
+                 body_size=11, max_lines=5)
+
+    footer()
     c.showPage()
     c.save()
 
@@ -584,7 +796,8 @@ def render_pdf(disease: str, content: dict[str, str], sources: list[dict[str, st
 def generate(disease: str, sources: list[dict[str, str]], content: dict[str, str] | None = None,
              instructions: str = "", force: bool = False,
              aliases: list[str] | None = None, api_key: str | None = None,
-             theme: Any = None) -> dict[str, Any]:
+             api_base_url: str | None = None, model_name: str | None = None,
+             design: dict[str, Any] | None = None) -> dict[str, Any]:
     disease = disease.strip()[:160]
     if not disease:
         raise ValueError("disease is required.")
@@ -644,12 +857,36 @@ def generate(disease: str, sources: list[dict[str, str]], content: dict[str, str
     else:
         sources = normalize_sources(sources)
     if content is not None:
-        content = normalize_content(content)
-        sheet_theme = normalize_theme(theme, disease)
+        try:
+            content = normalize_content(content)
+        except ValueError as validation_error:
+            if not api_key:
+                raise
+            content = call_model(
+                disease, sources, instructions, database_context, api_key, api_base_url, model_name,
+                repair_error=str(validation_error), draft_sections=content,
+            )
     else:
-        content, sheet_theme = call_model(disease, sources, instructions, database_context, api_key)
-        if theme is not None:
-            sheet_theme = normalize_theme(theme, disease)
+        try:
+            content = call_model(
+                disease, sources, instructions, database_context, api_key, api_base_url, model_name
+            )
+        except ValueError as validation_error:
+            content = call_model(
+                disease, sources, instructions, database_context, api_key, api_base_url, model_name,
+                repair_error=str(validation_error),
+            )
+    if design is None:
+        design = (call_design_model(disease, content, database_context, str(api_key or ""), api_base_url, model_name)
+                  if api_key else design_fallback(disease))
+    if not isinstance(design, dict):
+        raise ValueError("Design must be an object returned by the design step.")
+    design = balance_template_choice(design, disease)
+    template_name = str(design.get("template_name", ""))
+    if template_name not in TEMPLATES:
+        raise ValueError(f"Design template must be one of: {', '.join(TEMPLATES)}.")
+    sheet_theme = normalize_theme(design.get("panel_tint") or design.get("theme"), disease)
+    saved_design = {**design, "template_name": template_name, "panel_tint": sheet_theme}
     conn = db()
     mapped = conn.execute("SELECT slug FROM sheet_aliases WHERE alias_slug=?", (requested_slug,)).fetchone()
     slug = mapped["slug"] if mapped else requested_slug
@@ -657,11 +894,29 @@ def generate(disease: str, sources: list[dict[str, str]], content: dict[str, str
     version_id = uuid.uuid4().hex
     filename = f"{slug}-v{version}-{version_id[:8]}.pdf"
     path = SHEET_DIR / filename
-    render_pdf(disease, content, sources, path, database_context, sheet_theme)
-    conn.execute("INSERT INTO sheets(version_id,disease_name,slug,version,pdf_name,content_json,sources_json,instructions,state,human_reviewed,created_at,database_context_json,theme_json) VALUES(?,?,?,?,?,?,?,?, 'ready',0,?,?,?)",
+    try:
+        render_pdf(disease, content, sources, path, database_context, sheet_theme, template_name)
+    except ValueError as first_render_error:
+        path.unlink(missing_ok=True)
+        if not api_key:
+            conn.close()
+            raise ValueError(f"{first_render_error} Automatic correction requires a provider API key.") from first_render_error
+        try:
+            content = call_model(
+                disease, sources, instructions, database_context, api_key, api_base_url, model_name,
+                repair_error=str(first_render_error), draft_sections=content,
+            )
+            render_pdf(disease, content, sources, path, database_context, sheet_theme, template_name)
+        except Exception as retry_error:
+            path.unlink(missing_ok=True)
+            conn.close()
+            raise RuntimeError(
+                f"The draft did not fit, and one automatic correction attempt failed: {retry_error}"
+            ) from retry_error
+    conn.execute("INSERT INTO sheets(version_id,disease_name,slug,version,pdf_name,content_json,sources_json,instructions,state,human_reviewed,created_at,database_context_json,theme_json,template_name,design_json) VALUES(?,?,?,?,?,?,?,?, 'ready',0,?,?,?,?,?)",
                  (version_id, disease, slug, version, filename, json.dumps(content, ensure_ascii=False),
                   json.dumps(sources, ensure_ascii=False), instructions, now(), json.dumps(database_context or {}, ensure_ascii=False),
-                  json.dumps(sheet_theme, ensure_ascii=False)))
+                  json.dumps(sheet_theme, ensure_ascii=False), template_name, json.dumps(saved_design, ensure_ascii=False)))
     for alias_slug in alias_slugs:
         existing = conn.execute("SELECT slug FROM sheet_aliases WHERE alias_slug=?", (alias_slug,)).fetchone()
         if existing and existing["slug"] != slug:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import gzip
+from html import escape
 import hmac
 import json
 import os
@@ -15,11 +16,6 @@ from factsheet_tool import DISEASE_DB_PATH, ROOT, SHEET_DIR, db, generate, lates
 
 MAX_BODY = 80_000
 REVIEW_HTML = (ROOT / "review.html").read_text(encoding="utf-8")
-
-
-def authorized(header: str, secret: str) -> bool:
-    supplied = header.removeprefix("Bearer ").strip()
-    return bool(secret) and hmac.compare_digest(supplied, secret)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -48,10 +44,23 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("Request body must be a JSON object.")
         return payload
 
+    def tool_authorized(self) -> bool:
+        secret = os.environ.get("FACTSHEET_TOOL_TOKEN", "")
+        header = self.headers.get("Authorization", "")
+        scheme, _, supplied = header.partition(" ")
+        return bool(secret) and scheme.lower() == "bearer" and hmac.compare_digest(supplied.strip(), secret)
+
     def do_GET(self) -> None:
         path = unquote(urlparse(self.path).path)
         if path == "/" or path == "/review":
-            body = REVIEW_HTML.encode()
+            page = REVIEW_HTML.replace(
+                "__DEFAULT_PROVIDER_URL__",
+                escape(os.environ.get("AI_SERVER_URL", "https://api.openai.com/v1"), quote=True),
+            ).replace(
+                "__DEFAULT_MODEL_NAME__",
+                escape(os.environ.get("AI_TEXT_MODEL", "gpt-4o-mini"), quote=True),
+            )
+            body = page.encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; frame-src 'self' blob:; object-src 'self'; base-uri 'none'")
@@ -113,21 +122,19 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         path = unquote(urlparse(self.path).path)
         if path == "/tool/fact-sheet":
-            secret = os.environ.get("FACTSHEET_TOOL_TOKEN", "")
-            if not authorized(self.headers.get("Authorization", ""), secret):
+            if not self.tool_authorized():
                 self.send_json({"error": "Unauthorized tool request."}, 401)
                 return
             try:
                 payload = self.read_json()
-                name = str(payload.get("disease", "")).strip()
-                if not name:
-                    raise ValueError("disease is required.")
                 result = generate(
-                    disease=name, sources=payload.get("sources"), content=payload.get("content"),
+                    disease=str(payload.get("disease", "")).strip(),
+                    sources=payload.get("sources", []),
+                    content=payload.get("content"),
                     instructions=str(payload.get("instructions", "")),
-                    force=bool(payload.get("force_regenerate", False)), aliases=payload.get("aliases"),
+                    force=bool(payload.get("force_regenerate", False)),
+                    aliases=payload.get("aliases"),
                     api_key=os.environ.get("API_KEY"),
-                    theme=payload.get("theme"),
                 )
                 result["review_status"] = "approved" if result["human_reviewed"] else "needs_human_review"
                 self.send_json(result, 201 if not result["cache_hit"] else 200)
@@ -143,11 +150,12 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 payload = self.read_json()
                 result = generate(
-                    disease=match.group(1), sources=[],
+                    disease=match.group(1), sources=[], content=payload.get("content"),
                     instructions=str(payload.get("instructions", "")),
                     force=bool(payload.get("force_regenerate", False)),
                     api_key=str(payload.get("api_key", "")).strip() or None,
-                    theme=payload.get("theme"),
+                    api_base_url=str(payload.get("api_base_url", "")).strip() or None,
+                    model_name=str(payload.get("model_name", "")).strip() or None,
                 )
                 self.send_json(result, 201 if not result["cache_hit"] else 200)
             except (ValueError, json.JSONDecodeError) as exc:
@@ -169,7 +177,8 @@ class Handler(BaseHTTPRequestHandler):
                     disease=current["disease_name"], sources=current["sources"],
                     content=payload.get("content"), instructions=str(payload.get("instructions", "")),
                     force=True, api_key=str(payload.get("api_key", "")).strip() or None,
-                    theme=payload.get("theme"),
+                    api_base_url=str(payload.get("api_base_url", "")).strip() or None,
+                    model_name=str(payload.get("model_name", "")).strip() or None,
                 )
                 self.send_json(result, 201)
             except (ValueError, json.JSONDecodeError) as exc:

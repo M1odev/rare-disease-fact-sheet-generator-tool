@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import gzip
 from html import escape
+import hmac
 import json
 import os
 import re
@@ -42,6 +43,12 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(payload, dict):
             raise ValueError("Request body must be a JSON object.")
         return payload
+
+    def demo_authorized(self) -> bool:
+        expected = os.environ.get("DEMO_ACCESS_TOKEN", "").strip()
+        header = self.headers.get("Authorization", "")
+        scheme, _, supplied = header.partition(" ")
+        return bool(expected) and scheme.lower() == "bearer" and hmac.compare_digest(supplied.strip(), expected)
 
     def do_GET(self) -> None:
         path = unquote(urlparse(self.path).path)
@@ -114,6 +121,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = unquote(urlparse(self.path).path)
+        if path.startswith("/api/") and not self.demo_authorized():
+            self.send_json({"error": "A valid demo access code is required to make changes."}, 401)
+            return
         match = re.fullmatch(r"/api/diseases/(.+)/sheet", path)
         if match:
             try:
@@ -122,9 +132,9 @@ class Handler(BaseHTTPRequestHandler):
                     disease=match.group(1), sources=[], content=payload.get("content"),
                     instructions=str(payload.get("instructions", "")),
                     force=bool(payload.get("force_regenerate", False)),
-                    api_key=str(payload.get("api_key", "")).strip() or None,
-                    api_base_url=str(payload.get("api_base_url", "")).strip() or None,
-                    model_name=str(payload.get("model_name", "")).strip() or None,
+                    api_key=os.environ.get("API_KEY"),
+                    api_base_url=os.environ.get("AI_SERVER_URL"),
+                    model_name=os.environ.get("AI_TEXT_MODEL"),
                 )
                 self.send_json(result, 201 if not result["cache_hit"] else 200)
             except (ValueError, json.JSONDecodeError) as exc:
@@ -145,9 +155,9 @@ class Handler(BaseHTTPRequestHandler):
                 result = generate(
                     disease=current["disease_name"], sources=current["sources"],
                     content=payload.get("content"), instructions=str(payload.get("instructions", "")),
-                    force=True, api_key=str(payload.get("api_key", "")).strip() or None,
-                    api_base_url=str(payload.get("api_base_url", "")).strip() or None,
-                    model_name=str(payload.get("model_name", "")).strip() or None,
+                    force=True, api_key=os.environ.get("API_KEY"),
+                    api_base_url=os.environ.get("AI_SERVER_URL"),
+                    model_name=os.environ.get("AI_TEXT_MODEL"),
                 )
                 self.send_json(result, 201)
             except (ValueError, json.JSONDecodeError) as exc:

@@ -1,0 +1,31 @@
+services:
+  - type: web
+    name: rare-disease-fact-sheet-demo
+    runtime: python
+    plan: starter
+    region: ohio
+    branch: main
+    buildCommand: pip install -r requirements.txt
+    startCommand: python app.py
+    healthCheckPath: /health
+    disk:
+      name: fact-sheet-cache
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: FACTSHEET_HOST
+        value: 0.0.0.0
+      - key: FACTSHEET_PORT
+        value: "10000"
+      - key: FACTSHEET_DIR
+        value: /var/data
+      - key: API_KEY
+        sync: false
+      - key: DEMO_ACCESS_TOKEN
+        sync: false
+      - key: AI_SERVER_URL
+        value: https://api.openai.com/v1
+      - key: AI_TEXT_MODEL
+        value: gpt-4o-mini
+      - key: AI_TIMEOUT_SECONDS
+        value: "120"

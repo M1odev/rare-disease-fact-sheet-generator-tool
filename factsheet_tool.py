@@ -7,6 +7,7 @@ Every new version starts as pending human review.
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import re
 import sqlite3
@@ -48,9 +49,51 @@ PAPER = colors.HexColor("#F6F8F7")
 CORAL = colors.HexColor("#D97861")
 WHITE = colors.white
 
+THEME_COLORS = {
+    "classic": "#F6F8F7",
+    "sage": "#EEF5EF",
+    "sky": "#EEF4FA",
+    "lavender": "#F2EFF8",
+    "rose": "#FAEFED",
+    "sand": "#F7F2E8",
+    "aqua": "#EAF4F3",
+    "peach": "#FBF0E7",
+    "mint": "#EDF6F2",
+}
+
 
 def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def normalize_theme(value: Any = None, disease: str = "") -> dict[str, str]:
+    """Accept a named pastel theme or a subtle hex tint; fall back consistently."""
+    aliases = {"green": "sage", "blue": "sky", "purple": "lavender", "pink": "rose",
+               "gold": "sand", "teal": "aqua", "warm": "peach"}
+    name = ""
+    color = ""
+    if isinstance(value, dict):
+        name = str(value.get("name") or value.get("theme") or "").strip().casefold()
+        color = str(value.get("color") or value.get("background_tint") or value.get("background_color") or "").strip()
+    elif isinstance(value, str):
+        raw = value.strip()
+        if raw.startswith("#"):
+            color = raw
+        else:
+            name = raw.casefold()
+    name = aliases.get(name, name)
+    if name in THEME_COLORS:
+        return {"name": name.title(), "color": THEME_COLORS[name]}
+    if re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+        rgb = tuple(int(color[i:i + 2], 16) for i in (1, 3, 5))
+        if min(rgb) >= 225 and max(rgb) - min(rgb) <= 55:
+            color = color.upper()
+            preset = next((label for label, tint in THEME_COLORS.items() if tint == color), None)
+            label = preset.title() if preset else (name[:24].title() if name else "Custom Tint")
+            return {"name": label, "color": color}
+    fallbacks = [key for key in sorted(THEME_COLORS) if key != "classic"]
+    fallback = fallbacks[int.from_bytes(hashlib.sha256(disease.casefold().encode()).digest()[:2], "big") % len(fallbacks)]
+    return {"name": fallback.title(), "color": THEME_COLORS[fallback]}
 
 
 def slugify(value: str) -> str:
@@ -109,11 +152,14 @@ def db() -> sqlite3.Connection:
         sources_json TEXT NOT NULL, instructions TEXT NOT NULL DEFAULT '',
         state TEXT NOT NULL DEFAULT 'ready', human_reviewed INTEGER NOT NULL DEFAULT 0,
         reviewer TEXT, created_at TEXT NOT NULL, reviewed_at TEXT,
-        database_context_json TEXT NOT NULL DEFAULT '{}'
+        database_context_json TEXT NOT NULL DEFAULT '{}',
+        theme_json TEXT NOT NULL DEFAULT '{"name":"Classic","color":"#F6F8F7"}'
     )""")
     columns = {row[1] for row in conn.execute("PRAGMA table_info(sheets)")}
     if "database_context_json" not in columns:
         conn.execute("ALTER TABLE sheets ADD COLUMN database_context_json TEXT NOT NULL DEFAULT '{}'")
+    if "theme_json" not in columns:
+        conn.execute("ALTER TABLE sheets ADD COLUMN theme_json TEXT NOT NULL DEFAULT '{\"name\":\"Classic\",\"color\":\"#F6F8F7\"}'")
     conn.execute("CREATE INDEX IF NOT EXISTS sheets_by_slug ON sheets(slug, version DESC)")
     conn.execute("""CREATE TABLE IF NOT EXISTS sheet_aliases(
         alias_slug TEXT PRIMARY KEY, slug TEXT NOT NULL
@@ -133,6 +179,7 @@ def public_row(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
     item["sources"] = json.loads(item.pop("sources_json"))
     item["content"] = json.loads(item.pop("content_json"))
     item["database_context"] = json.loads(item.pop("database_context_json", "{}"))
+    item["theme"] = normalize_theme(json.loads(item.pop("theme_json", "{}")), item.get("disease_name", ""))
     item["human_reviewed"] = bool(item["human_reviewed"])
     item["pdf_url"] = f"/api/sheets/{item['slug']}/pdf/{item['version_id']}"
     item["review_url"] = "/"
@@ -295,7 +342,7 @@ def latest(slug: str) -> dict[str, Any] | None:
 
 
 def call_model(disease: str, sources: list[dict[str, str]], instructions: str = "",
-               database_context: dict[str, Any] | None = None, api_key: str | None = None) -> dict[str, str]:
+               database_context: dict[str, Any] | None = None, api_key: str | None = None) -> tuple[dict[str, str], dict[str, str]]:
     api_key = (api_key or "").strip()
     if not api_key:
         raise RuntimeError("No content was supplied and API_KEY is not configured.")
@@ -308,12 +355,16 @@ def call_model(disease: str, sources: list[dict[str, str]], instructions: str = 
         "curated_disease_database_record": database_context or {},
         "revision_instructions": instructions,
         "sections": list(SECTIONS),
+        "theme_choices": {k: v for k, v in THEME_COLORS.items() if k != "classic"},
         "constraints": [
             "Use only the supplied source excerpts and curated disease database record. Do not use outside knowledge or infer missing details.",
             "If a section is not supported, say that the supplied sources do not describe it.",
             "Use plain language suitable for a general audience; this is educational material, not medical advice.",
             f"Be concise: use no more than {MAX_SECTION_WORDS} words or {MAX_SECTION_CHARS} characters per section; write 1 to 2 short sentences or 2 to 3 brief bullets.",
-            "Return a JSON object with exactly the requested section names.",
+            "Return one JSON object with exactly two top-level keys: sections and theme.",
+            "The sections value must be an object with exactly the requested section names.",
+            "The theme value must be an object with a name and color, choosing one of the provided theme choices, or a single hex color from the same subtle pastel range.",
+            "Choose the background tint based on the disease's broad topic or biology as a decorative design choice only. Do not tint or describe the illustration, and do not make medical claims based on color.",
         ],
     }
     body = json.dumps({
@@ -343,7 +394,15 @@ def call_model(disease: str, sources: list[dict[str, str]], instructions: str = 
         result = json.loads(raw)
     except (TypeError, json.JSONDecodeError) as exc:
         raise RuntimeError("AI service returned invalid JSON content.") from exc
-    return normalize_content(result) or {}
+    if not isinstance(result, dict):
+        raise RuntimeError("AI service returned JSON in an unsupported format.")
+    if isinstance(result.get("sections"), dict):
+        section_values = result["sections"]
+        theme_value = result.get("theme")
+    else:
+        section_values = {key: result.get(key) for key in SECTIONS}
+        theme_value = result.get("theme") or result.get("background_color") or result.get("color")
+    return normalize_content(section_values) or {}, normalize_theme(theme_value, disease)
 
 
 def draw_paragraph(c: Canvas, text: str, x: float, y: float, width: float,
@@ -362,7 +421,8 @@ def draw_paragraph(c: Canvas, text: str, x: float, y: float, width: float,
 
 
 def render_pdf(disease: str, content: dict[str, str], sources: list[dict[str, str]], path: Path,
-               context: dict[str, Any] | None = None) -> None:
+               context: dict[str, Any] | None = None,
+               theme: dict[str, str] | str | None = None) -> None:
     page_w, page_h = A4
     margin = 44
     c = Canvas(str(path), pagesize=A4, pageCompression=1)
@@ -370,8 +430,9 @@ def render_pdf(disease: str, content: dict[str, str], sources: list[dict[str, st
     c.setAuthor("Rare Disease Fact Sheet Generator")
     c.setSubject("Educational rare disease fact sheet")
 
-    # Page one: calm, high-contrast editorial layout with generous whitespace.
-    c.setFillColor(PAPER)
+    # Tint only the page paper; white content cards and the illustration stay unchanged.
+    selected_theme = normalize_theme(theme, disease)
+    c.setFillColor(colors.HexColor(selected_theme["color"]))
     c.rect(0, 0, page_w, page_h, fill=1, stroke=0)
     c.setFillColor(NAVY)
     c.roundRect(24, page_h - 218, page_w - 48, 194, 16, fill=1, stroke=0)
@@ -461,7 +522,8 @@ def render_pdf(disease: str, content: dict[str, str], sources: list[dict[str, st
 
 def generate(disease: str, sources: list[dict[str, str]], content: dict[str, str] | None = None,
              instructions: str = "", force: bool = False,
-             aliases: list[str] | None = None, api_key: str | None = None) -> dict[str, Any]:
+             aliases: list[str] | None = None, api_key: str | None = None,
+             theme: Any = None) -> dict[str, Any]:
     disease = disease.strip()[:160]
     if not disease:
         raise ValueError("disease is required.")
@@ -520,7 +582,13 @@ def generate(disease: str, sources: list[dict[str, str]], content: dict[str, str
         sources = normalize_sources(combined[:MAX_SOURCES])
     else:
         sources = normalize_sources(sources)
-    content = normalize_content(content) if content is not None else call_model(disease, sources, instructions, database_context, api_key)
+    if content is not None:
+        content = normalize_content(content)
+        sheet_theme = normalize_theme(theme, disease)
+    else:
+        content, sheet_theme = call_model(disease, sources, instructions, database_context, api_key)
+        if theme is not None:
+            sheet_theme = normalize_theme(theme, disease)
     conn = db()
     mapped = conn.execute("SELECT slug FROM sheet_aliases WHERE alias_slug=?", (requested_slug,)).fetchone()
     slug = mapped["slug"] if mapped else requested_slug
@@ -528,10 +596,11 @@ def generate(disease: str, sources: list[dict[str, str]], content: dict[str, str
     version_id = uuid.uuid4().hex
     filename = f"{slug}-v{version}-{version_id[:8]}.pdf"
     path = SHEET_DIR / filename
-    render_pdf(disease, content, sources, path, database_context)
-    conn.execute("INSERT INTO sheets(version_id,disease_name,slug,version,pdf_name,content_json,sources_json,instructions,state,human_reviewed,created_at,database_context_json) VALUES(?,?,?,?,?,?,?,?, 'ready',0,?,?)",
+    render_pdf(disease, content, sources, path, database_context, sheet_theme)
+    conn.execute("INSERT INTO sheets(version_id,disease_name,slug,version,pdf_name,content_json,sources_json,instructions,state,human_reviewed,created_at,database_context_json,theme_json) VALUES(?,?,?,?,?,?,?,?, 'ready',0,?,?,?)",
                  (version_id, disease, slug, version, filename, json.dumps(content, ensure_ascii=False),
-                  json.dumps(sources, ensure_ascii=False), instructions, now(), json.dumps(database_context or {}, ensure_ascii=False)))
+                  json.dumps(sources, ensure_ascii=False), instructions, now(), json.dumps(database_context or {}, ensure_ascii=False),
+                  json.dumps(sheet_theme, ensure_ascii=False)))
     for alias_slug in alias_slugs:
         existing = conn.execute("SELECT slug FROM sheet_aliases WHERE alias_slug=?", (alias_slug,)).fetchone()
         if existing and existing["slug"] != slug:

@@ -9,6 +9,7 @@ A standalone catalog and shared fact-sheet review site. Users can search the com
 - Generate a missing sheet or regeneration using a key entered in the browser. The key stays in that tab's session storage and is used for the model request; it is not written to the sheet database.
 - Edit the four sections, add regeneration instructions, inspect prior versions and sources, and record a human review.
 - Switch between light and dark themes.
+- Give each generated sheet a model-selected pastel background theme, saved with that version. The tint applies to the page background only; the illustration keeps its original colors.
 
 All sheets generated on one running instance are shared with its users. Mount persistent storage for `fact_sheets/` so generated PDFs, history, and review decisions survive restarts. Serve the site over HTTPS when it is reachable outside your computer, since BYOK keys are sent to the app server to make the model request.
 
@@ -57,3 +58,5 @@ Users supply their own key in the page for new sheets and regenerations. Use HTT
 ## Agent tool
 
 This branch keeps the standalone catalog and also exposes `POST /tool/fact-sheet` for the website RAG backend. Register `agent_tool_schema.json` with the RAG model and have the website server call this endpoint with `Authorization: Bearer <FACTSHEET_TOOL_TOKEN>`. Store `FACTSHEET_TOOL_TOKEN` and `API_KEY` only in the server environment. The response includes the PDF, review, and CompendiumDB links. Cached sheets are returned without another model request.
+
+Model-drafted sheets receive a subtle tint selected from the disease context and a controlled pastel palette. The selected theme and color are stored on each version so cache hits and prior versions retain their original appearance. When supplied copy bypasses the model, the generator uses a stable disease-based tint unless a theme is explicitly supplied.

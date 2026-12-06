@@ -127,6 +127,7 @@ class Handler(BaseHTTPRequestHandler):
                     instructions=str(payload.get("instructions", "")),
                     force=bool(payload.get("force_regenerate", False)), aliases=payload.get("aliases"),
                     api_key=os.environ.get("API_KEY"),
+                    theme=payload.get("theme"),
                 )
                 result["review_status"] = "approved" if result["human_reviewed"] else "needs_human_review"
                 self.send_json(result, 201 if not result["cache_hit"] else 200)
@@ -146,6 +147,7 @@ class Handler(BaseHTTPRequestHandler):
                     instructions=str(payload.get("instructions", "")),
                     force=bool(payload.get("force_regenerate", False)),
                     api_key=str(payload.get("api_key", "")).strip() or None,
+                    theme=payload.get("theme"),
                 )
                 self.send_json(result, 201 if not result["cache_hit"] else 200)
             except (ValueError, json.JSONDecodeError) as exc:
@@ -167,6 +169,7 @@ class Handler(BaseHTTPRequestHandler):
                     disease=current["disease_name"], sources=current["sources"],
                     content=payload.get("content"), instructions=str(payload.get("instructions", "")),
                     force=True, api_key=str(payload.get("api_key", "")).strip() or None,
+                    theme=payload.get("theme"),
                 )
                 self.send_json(result, 201)
             except (ValueError, json.JSONDecodeError) as exc:

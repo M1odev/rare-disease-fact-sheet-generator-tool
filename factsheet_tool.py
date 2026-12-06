@@ -200,6 +200,7 @@ def call_model(disease: str, sources: list[dict[str, str]], instructions: str = 
     if not api_key:
         raise RuntimeError("No content was supplied and API_KEY is not configured.")
     base = os.environ.get("AI_SERVER_URL", "https://api.openai.com/v1").rstrip("/")
+    endpoint = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
     model = os.environ.get("AI_TEXT_MODEL", "gpt-4o-mini")
     prompt = {
         "disease": disease,
@@ -225,7 +226,7 @@ def call_model(disease: str, sources: list[dict[str, str]], instructions: str = 
         ],
     }).encode()
     request = urllib.request.Request(
-        f"{base}/chat/completions", data=body,
+        endpoint, data=body,
         headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
         method="POST",
     )

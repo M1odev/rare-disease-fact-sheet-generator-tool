@@ -119,13 +119,12 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 payload = self.read_json()
                 result = generate(
-                    disease=match.group(1), sources=[],
+                    disease=match.group(1), sources=[], content=payload.get("content"),
                     instructions=str(payload.get("instructions", "")),
                     force=bool(payload.get("force_regenerate", False)),
                     api_key=str(payload.get("api_key", "")).strip() or None,
                     api_base_url=str(payload.get("api_base_url", "")).strip() or None,
                     model_name=str(payload.get("model_name", "")).strip() or None,
-                    theme=payload.get("theme"),
                 )
                 self.send_json(result, 201 if not result["cache_hit"] else 200)
             except (ValueError, json.JSONDecodeError) as exc:
@@ -149,7 +148,6 @@ class Handler(BaseHTTPRequestHandler):
                     force=True, api_key=str(payload.get("api_key", "")).strip() or None,
                     api_base_url=str(payload.get("api_base_url", "")).strip() or None,
                     model_name=str(payload.get("model_name", "")).strip() or None,
-                    theme=payload.get("theme"),
                 )
                 self.send_json(result, 201)
             except (ValueError, json.JSONDecodeError) as exc:

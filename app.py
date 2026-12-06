@@ -1,25 +1,19 @@
-"""HTTP adapter for a RAG agent tool and the human review/regeneration screen."""
+"""Standalone disease catalog, BYOK generator, and human review application."""
 from __future__ import annotations
 
-import hmac
+import gzip
 import json
 import os
 import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+import shutil
+from urllib.parse import parse_qs, unquote, urlparse
 
-from factsheet_tool import ROOT, SHEET_DIR, db, generate, latest, list_versions, mark_reviewed
+from factsheet_tool import DISEASE_DB_PATH, ROOT, SHEET_DIR, db, generate, latest, list_diseases, list_versions, mark_reviewed
 
 MAX_BODY = 80_000
 REVIEW_HTML = (ROOT / "review.html").read_text(encoding="utf-8")
-
-
-def authorized(header: str, secret: str) -> bool:
-    if not secret:
-        return True
-    supplied = header.removeprefix("Bearer ").strip()
-    return hmac.compare_digest(supplied, secret)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -50,13 +44,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         path = unquote(urlparse(self.path).path)
-        if path == "/":
-            self.send_response(302)
-            self.send_header("Location", "/review")
-            self.end_headers()
-            return
-        if path == "/review" or path.startswith("/review/"):
-            body = REVIEW_HTML.replace("__TOOL_TOKEN_REQUIRED__", "true" if os.environ.get("FACTSHEET_REVIEW_TOKEN") else "false").encode()
+        if path == "/" or path == "/review":
+            body = REVIEW_HTML.encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; frame-src 'self' blob:; object-src 'self'; base-uri 'none'")
@@ -66,7 +55,19 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
             return
         if path == "/health":
-            self.send_json({"status": "ok", "service": "rare-disease-fact-sheet-tool"})
+            self.send_json({"status": "ok", "service": "rare-disease-fact-sheet-review"})
+            return
+        if path == "/api/diseases":
+            query = parse_qs(urlparse(self.path).query)
+            try:
+                result = list_diseases(
+                    query.get("q", [""])[0],
+                    int(query.get("offset", ["0"])[0]),
+                    int(query.get("limit", ["100"])[0]),
+                )
+                self.send_json(result)
+            except (ValueError, RuntimeError) as exc:
+                self.send_json({"error": str(exc)}, 503)
             return
         parts = [p for p in path.split("/") if p]
         if len(parts) == 3 and parts[:2] == ["api", "sheets"]:
@@ -105,23 +106,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = unquote(urlparse(self.path).path)
-        tool_secret = os.environ.get("FACTSHEET_TOOL_TOKEN", "")
-        review_secret = os.environ.get("FACTSHEET_REVIEW_TOKEN", "")
-        if path == "/tool/fact-sheet":
-            if not authorized(self.headers.get("Authorization", ""), tool_secret):
-                self.send_json({"error": "Unauthorized tool request."}, 401)
-                return
+        match = re.fullmatch(r"/api/diseases/(.+)/sheet", path)
+        if match:
             try:
                 payload = self.read_json()
-                name = str(payload.get("disease", "")).strip()
-                if not name:
-                    raise ValueError("disease is required.")
                 result = generate(
-                    disease=name, sources=payload.get("sources"), content=payload.get("content"),
+                    disease=match.group(1), sources=[],
                     instructions=str(payload.get("instructions", "")),
-                    force=bool(payload.get("force_regenerate", False)), aliases=payload.get("aliases"),
+                    force=bool(payload.get("force_regenerate", False)),
+                    api_key=str(payload.get("api_key", "")).strip() or None,
                 )
-                result["review_status"] = "approved" if result["human_reviewed"] else "needs_human_review"
                 self.send_json(result, 201 if not result["cache_hit"] else 200)
             except (ValueError, json.JSONDecodeError) as exc:
                 self.send_json({"error": str(exc)}, 400)
@@ -132,9 +126,6 @@ class Handler(BaseHTTPRequestHandler):
             return
         match = re.fullmatch(r"/api/sheets/([a-z0-9-]+)/regenerate", path)
         if match:
-            if not authorized(self.headers.get("Authorization", ""), review_secret):
-                self.send_json({"error": "Reviewer sign-in is required to regenerate a sheet."}, 401)
-                return
             try:
                 payload = self.read_json()
                 current = latest(match.group(1))
@@ -143,7 +134,8 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 result = generate(
                     disease=current["disease_name"], sources=current["sources"],
-                    content=payload.get("content"), instructions=str(payload.get("instructions", "")), force=True,
+                    content=payload.get("content"), instructions=str(payload.get("instructions", "")),
+                    force=True, api_key=str(payload.get("api_key", "")).strip() or None,
                 )
                 self.send_json(result, 201)
             except (ValueError, json.JSONDecodeError) as exc:
@@ -155,9 +147,6 @@ class Handler(BaseHTTPRequestHandler):
             return
         match = re.fullmatch(r"/api/sheets/([a-z0-9-]+)/review", path)
         if match:
-            if not authorized(self.headers.get("Authorization", ""), review_secret):
-                self.send_json({"error": "Reviewer sign-in is required to record a review."}, 401)
-                return
             try:
                 payload = self.read_json()
                 result = mark_reviewed(
@@ -174,11 +163,13 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
-    host = os.environ.get("FACTSHEET_HOST", "127.0.0.1")
+    host = os.environ.get("FACTSHEET_HOST", "0.0.0.0")
     port = int(os.environ.get("FACTSHEET_PORT", "8010"))
-    if host not in {"127.0.0.1", "::1", "localhost"}:
-        if not os.environ.get("FACTSHEET_TOOL_TOKEN") or len(os.environ.get("FACTSHEET_REVIEW_TOKEN", "")) < 24:
-            raise SystemExit("Non-local binding requires FACTSHEET_TOOL_TOKEN and a FACTSHEET_REVIEW_TOKEN of at least 24 characters.")
+    bundled_db = ROOT / "data" / "rare_disease_db.sqlite.gz"
+    if not DISEASE_DB_PATH.is_file() and bundled_db.is_file():
+        DISEASE_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with gzip.open(bundled_db, "rb") as compressed, DISEASE_DB_PATH.open("wb") as database_file:
+            shutil.copyfileobj(compressed, database_file, length=1024 * 1024)
     db().close()
     ThreadingHTTPServer((host, port), Handler).serve_forever()
 

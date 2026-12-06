@@ -27,7 +27,7 @@
         },
         "content": {
           "type": "object",
-          "description": "Optional copy already drafted by the RAG model. When supplied, provide all four section values.",
+          "description": "Optional copy already drafted by the RAG model. When supplied, provide all four section values; each must be at most 24 words and 180 characters to fit the larger PDF text.",
           "properties": {
             "At a glance": { "type": "string" },
             "Common features": { "type": "string" },

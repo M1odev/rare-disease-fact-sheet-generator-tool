@@ -36,6 +36,8 @@ SECTIONS = ("At a glance", "Common features", "Diagnosis", "Care and support")
 MAX_SOURCES = 12
 MAX_SOURCE_CHARS = 4000
 MAX_INSTRUCTIONS = 2000
+MAX_SECTION_WORDS = 24
+MAX_SECTION_CHARS = 180
 
 NAVY = colors.HexColor("#142B45")
 TEAL = colors.HexColor("#1D7A78")
@@ -88,8 +90,10 @@ def normalize_content(value: Any) -> dict[str, str] | None:
         body = str(value.get(key, "")).strip()
         if not body:
             raise ValueError(f"content is missing the '{key}' section.")
-        if len(body) > 220:
-            raise ValueError(f"The '{key}' section is too long (220 characters maximum).")
+        if len(body) > MAX_SECTION_CHARS:
+            raise ValueError(f"The '{key}' section is too long ({MAX_SECTION_CHARS} characters maximum).")
+        if len(body.split()) > MAX_SECTION_WORDS:
+            raise ValueError(f"The '{key}' section is too long ({MAX_SECTION_WORDS} words maximum).")
         content[key] = body
     return content
 
@@ -131,7 +135,7 @@ def public_row(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
     item["database_context"] = json.loads(item.pop("database_context_json", "{}"))
     item["human_reviewed"] = bool(item["human_reviewed"])
     item["pdf_url"] = f"/api/sheets/{item['slug']}/pdf/{item['version_id']}"
-    item["review_url"] = f"/review/{item['slug']}"
+    item["review_url"] = "/"
     item["compendium_url"] = item["database_context"].get("compendium_url", "")
     return item
 
@@ -229,6 +233,60 @@ def lookup_disease(disease: str) -> tuple[dict[str, Any] | None, list[str]]:
         conn.close()
 
 
+def list_diseases(query: str = "", offset: int = 0, limit: int = 100) -> dict[str, Any]:
+    """Page through the complete local disease catalog and mark cached sheets."""
+    if not DISEASE_DB_PATH.is_file():
+        raise RuntimeError("The disease database is unavailable. Install data/rare_disease_db.sqlite.gz or set FACTSHEET_DISEASE_DB.")
+    limit = min(max(int(limit), 1), 100)
+    offset = max(int(offset), 0)
+    term = query.strip()
+    conn = sqlite3.connect(f"file:{DISEASE_DB_PATH}?mode=ro", uri=True, timeout=10)
+    conn.row_factory = sqlite3.Row
+    try:
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "disease" not in tables:
+            raise RuntimeError("The disease database has no disease table.")
+        columns = {r[1] for r in conn.execute("PRAGMA table_info(disease)")}
+        name_col = "name" if "name" in columns else "disease_name"
+        id_col = "disease_id" if "disease_id" in columns else "id"
+        conditions, params = "", []
+        if term:
+            pattern = f"%{term}%"
+            matches = [f"{name_col} LIKE ? COLLATE NOCASE", f"{id_col} LIKE ? COLLATE NOCASE"]
+            params.extend([pattern, pattern])
+            if "orpha_code" in columns:
+                matches.append("orpha_code LIKE ? COLLATE NOCASE")
+                params.append(pattern)
+            if "disease_synonym" in tables:
+                matches.append(f"{id_col} IN (SELECT disease_id FROM disease_synonym WHERE synonym LIKE ? COLLATE NOCASE)")
+                params.append(pattern)
+            conditions = " WHERE " + " OR ".join(matches)
+        total = conn.execute(f"SELECT COUNT(*) FROM disease{conditions}", params).fetchone()[0]
+        selected = [id_col, name_col] + (["orpha_code"] if "orpha_code" in columns else [])
+        rows = conn.execute(
+            f"SELECT {', '.join(selected)} FROM disease{conditions} ORDER BY {name_col} COLLATE NOCASE, {id_col} LIMIT ? OFFSET ?",
+            [*params, limit, offset],
+        ).fetchall()
+    finally:
+        conn.close()
+    index = db()
+    sheet_slugs = {r[0] for r in index.execute("SELECT DISTINCT slug FROM sheets")}
+    alias_map = {r[0]: r[1] for r in index.execute("SELECT alias_slug,slug FROM sheet_aliases")}
+    index.close()
+    items = []
+    for row in rows:
+        disease_id = str(row[id_col])
+        name = str(row[name_col] or disease_id)
+        slug = slugify(name)
+        items.append({
+            "disease_id": disease_id,
+            "name": name,
+            "orpha_code": row["orpha_code"] if "orpha_code" in columns else "",
+            "cached": alias_map.get(slug, slug) in sheet_slugs,
+        })
+    return {"diseases": items, "total": total, "offset": offset, "limit": limit, "has_more": offset + len(items) < total}
+
+
 def latest(slug: str) -> dict[str, Any] | None:
     conn = db()
     row = conn.execute("SELECT * FROM sheets WHERE slug=? ORDER BY version DESC LIMIT 1", (slug,)).fetchone()
@@ -237,8 +295,8 @@ def latest(slug: str) -> dict[str, Any] | None:
 
 
 def call_model(disease: str, sources: list[dict[str, str]], instructions: str = "",
-               database_context: dict[str, Any] | None = None) -> dict[str, str]:
-    api_key = os.environ.get("API_KEY", "").strip()
+               database_context: dict[str, Any] | None = None, api_key: str | None = None) -> dict[str, str]:
+    api_key = (api_key or "").strip()
     if not api_key:
         raise RuntimeError("No content was supplied and API_KEY is not configured.")
     base = os.environ.get("AI_SERVER_URL", "https://api.openai.com/v1").rstrip("/")
@@ -254,7 +312,7 @@ def call_model(disease: str, sources: list[dict[str, str]], instructions: str = 
             "Use only the supplied source excerpts and curated disease database record. Do not use outside knowledge or infer missing details.",
             "If a section is not supported, say that the supplied sources do not describe it.",
             "Use plain language suitable for a general audience; this is educational material, not medical advice.",
-            "Be concise: 1 to 3 short sentences or 2 to 4 bullets per section.",
+            f"Be concise: use no more than {MAX_SECTION_WORDS} words or {MAX_SECTION_CHARS} characters per section; write 1 to 2 short sentences or 2 to 3 brief bullets.",
             "Return a JSON object with exactly the requested section names.",
         ],
     }
@@ -355,7 +413,7 @@ def render_pdf(disease: str, content: dict[str, str], sources: list[dict[str, st
     top = page_h - 247
     gutter = 16
     col_w = (page_w - margin * 2 - gutter) / 2
-    box_h = 163
+    box_h = 170
     card_data = [
         ("01", "At a glance", content["At a glance"], 0, top),
         ("02", "Common features", content["Common features"], 1, top),
@@ -378,7 +436,7 @@ def render_pdf(disease: str, content: dict[str, str], sources: list[dict[str, st
         c.drawString(x + 42, card_top - 29, heading)
         c.setStrokeColor(colors.HexColor("#E7ECEB"))
         c.line(x + 15, card_top - 48, x + col_w - 15, card_top - 48)
-        draw_paragraph(c, body, x + 16, card_top - 69, col_w - 32, size=10, leading=14, max_lines=7)
+        draw_paragraph(c, body, x + 16, card_top - 69, col_w - 32, size=12, leading=16, max_lines=6)
 
     c.setFillColor(NAVY)
     c.roundRect(margin, 38, page_w - margin * 2, 58, 9, fill=1, stroke=0)
@@ -403,7 +461,7 @@ def render_pdf(disease: str, content: dict[str, str], sources: list[dict[str, st
 
 def generate(disease: str, sources: list[dict[str, str]], content: dict[str, str] | None = None,
              instructions: str = "", force: bool = False,
-             aliases: list[str] | None = None) -> dict[str, Any]:
+             aliases: list[str] | None = None, api_key: str | None = None) -> dict[str, Any]:
     disease = disease.strip()[:160]
     if not disease:
         raise ValueError("disease is required.")
@@ -452,10 +510,17 @@ def generate(disease: str, sources: list[dict[str, str]], content: dict[str, str
     if not isinstance(sources, list):
         raise ValueError("sources must be a list of retrieved source objects.")
     if database_context:
-        sources = normalize_sources([*database_sources, *sources])
+        combined, seen = [], set()
+        for item in [*database_sources, *sources]:
+            marker = item.get("url") or (item.get("title"), item.get("excerpt"))
+            if marker in seen:
+                continue
+            seen.add(marker)
+            combined.append(item)
+        sources = normalize_sources(combined[:MAX_SOURCES])
     else:
         sources = normalize_sources(sources)
-    content = normalize_content(content) if content is not None else call_model(disease, sources, instructions, database_context)
+    content = normalize_content(content) if content is not None else call_model(disease, sources, instructions, database_context, api_key)
     conn = db()
     mapped = conn.execute("SELECT slug FROM sheet_aliases WHERE alias_slug=?", (requested_slug,)).fetchone()
     slug = mapped["slug"] if mapped else requested_slug

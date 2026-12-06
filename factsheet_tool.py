@@ -188,30 +188,89 @@ def public_row(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
 
 
 def choose_illustration(disease: str, context: dict[str, Any] | None) -> tuple[str, str]:
-    """Choose a broad, relevant medical illustration deterministically."""
+    """Choose a broad, relevant illustration from the curated BioArt set."""
     record = (context or {}).get("record", {})
     genes = (context or {}).get("genes", [])
     haystack = " ".join([disease, *(str(v) for v in record.values()),
                          *(str(s) for s in (context or {}).get("synonyms", [])),
                          *(str(g.get("gene_name", "")) for g in genes),
                          *(str(g.get("gene_symbol", "")) for g in genes)]).casefold()
+    def choose(options: list[tuple[str, str]]) -> tuple[str, str]:
+        seed = int.from_bytes(hashlib.sha256(disease.casefold().encode()).digest()[:2], "big")
+        return options[seed % len(options)]
+
     rules = [
-        (("bone", "skelet", "oste", "ossif", "fibrodysplasia", "cartilage"), "squelette_03.png", "SKELETAL SYSTEM"),
+        (("bone", "skelet", "oste", "ossif", "fibrodysplasia", "cartilage"), [
+            ("bioart_png/bioart-000208-human-arm-bones.png", "SKELETAL SYSTEM"),
+            ("bioart_png/bioart-000244-human-upper-leg-bones.png", "SKELETAL SYSTEM"),
+            ("bioart_png/bioart-000056-bone-marrow.png", "BONE MARROW"),
+            ("bioart_png/bioart-000519-human-anatomy.png", "SKELETAL SYSTEM"),
+        ]),
         (("mitochond",), "DamagedMitochondria0001.png", "MITOCHONDRIA"),
-        (("brain", "neuro", "cerebral", "leuko", "ataxia", "seizure", "epilep"), "BrainLateral0001.png", "NERVOUS SYSTEM"),
-        (("heart", "cardio", "myocard", "aortic"), "HumanHeart0001.png", "HEART"),
-        (("liver", "hepatic"), "HumanLiver0001.png", "LIVER"),
-        (("lung", "pulmonary", "respiratory"), "HumanLungs0001.png", "LUNGS"),
-        (("blood", "anemia", "anaemia", "hematolog", "haematolog", "sickle", "thalassemia"), "RedBloodCell0004.png", "BLOOD"),
-        (("immune", "immunodefic", "antibody"), "Antibody0001.png", "IMMUNE SYSTEM"),
+        (("retina", "retinal", "cone cell", "vision", "ocular", "eye", "macular"), [
+            ("bioart_png/bioart-000210-human-cone-cell.png", "EYE"),
+            ("bioart_png/bioart-000211-human-cone-cells.png", "EYE"),
+            ("bioart_png/bioart-000728-retina-organoid.png", "RETINA"),
+        ]),
+        (("brain", "neuro", "cerebral", "leuko", "ataxia", "seizure", "epilep"), [
+            ("bioart_png/bioart-000060-brain-lateral.png", "NERVOUS SYSTEM"),
+            ("bioart_png/bioart-000197-healthy-neuron.png", "NEURON"),
+            ("bioart_png/bioart-000424-pyramidal-neuron.png", "NEURON"),
+            ("bioart_png/bioart-000065-cajal-retzius-cell.png", "NEURON"),
+        ]),
+        (("heart", "cardio", "myocard", "aortic"), [
+            ("bioart_png/bioart-000228-human-heart.png", "HEART"),
+            ("bioart_png/bioart-000519-human-anatomy.png", "CARDIOVASCULAR SYSTEM"),
+        ]),
+        (("kidney", "renal", "nephro", "ureter"), [("bioart_png/bioart-000229-human-kidney.png", "KIDNEY")]),
+        (("lung", "pulmonary", "respiratory", "bronch"), [("bioart_png/bioart-000231-human-lungs.png", "LUNGS")]),
+        (("liver", "hepatic"), [("bioart_png/bioart-000519-human-anatomy.png", "LIVER")]),
+        (("pancrea", "insulin", "islet"), [("bioart_png/bioart-000239-human-pancreas.png", "PANCREAS")]),
+        (("skin", "dermat", "epiderm", "collagen", "connective tissue"), [("bioart_png/bioart-000942-skin-cross-section.png", "SKIN")]),
+        (("platelet", "thrombocyt", "coagulat", "clotting", "hemophilia", "haemophilia"), [("bioart_png/bioart-000415-platelet.png", "PLATELETS")]),
+        (("blood", "anemia", "anaemia", "hematolog", "haematolog", "sickle", "thalassemia", "hemol", "haemol"), [
+            ("bioart_png/bioart-000444-red-blood-cell.png", "BLOOD"),
+            ("bioart_png/bioart-000445-red-blood-cell-lysed.png", "BLOOD"),
+            ("bioart_png/bioart-000676-blood-smear.png", "BLOOD"),
+        ]),
+        (("immune", "immunodefic", "antibody", "lymphocyte", "t-cell", "b-cell"), [
+            ("bioart_png/bioart-000252-immune-cell.png", "IMMUNE SYSTEM"),
+            ("bioart_png/bioart-000253-immune-cells.png", "IMMUNE SYSTEM"),
+            ("bioart_png/bioart-000173-generic-immune-cell.png", "IMMUNE SYSTEM"),
+            ("bioart_png/bioart-000508-t-cell.png", "T CELL"),
+            ("bioart_png/bioart-000785-apc-t-cell.png", "T CELL"),
+            ("bioart_png/bioart-000069-cd8-t-cell.png", "T CELL"),
+            ("bioart_png/bioart-000018-antibody-beige.png", "ANTIBODY"),
+            ("bioart_png/bioart-000017-antibody.png", "ANTIBODY"),
+        ]),
+        (("cell death", "apoptos"), [("bioart_png/bioart-000071-cell-death.png", "CELLULAR PROCESS")]),
         (("lysosom", "storage disease"), "Lysosomes0001.png", "CELLULAR PROCESS"),
-        (("golgi",), "DisruptedGolgi0001.png", "CELLULAR PROCESS"),
+        (("golgi",), [("bioart_png/bioart-000627-disrupted-golgi.png", "CELLULAR PROCESS")]),
+        (("gene", "genetic", "chromosom", "dna", "rna", "mutation", "protein", "molecular"), [
+            ("bioart_png/bioart-000124-dna-strand.png", "GENETICS"),
+            ("bioart_png/bioart-000126-dna-circle.png", "GENETICS"),
+            ("bioart_png/bioart-000170-gene-mutation.png", "GENETICS"),
+            ("bioart_png/bioart-000714-genes.png", "GENETICS"),
+            ("bioart_png/bioart-000756-rare-gene.png", "GENETICS"),
+            ("bioart_png/bioart-000117-diploid-chromosome.png", "CHROMOSOMES"),
+            ("bioart_png/bioart-000194-haploid-chromosome.png", "CHROMOSOMES"),
+            ("bioart_png/bioart-000551-xy-chromosomes.png", "CHROMOSOMES"),
+            ("bioart_png/bioart-000119-chromosome-genes-highlighted.png", "CHROMOSOMES"),
+            ("bioart_png/bioart-000452-rna.png", "RNA"),
+        ]),
         (("virus", "viral", "infection"), "EnvelopedVirus0001.png", "VIRAL"),
     ]
-    for terms, filename, label in rules:
+    for terms, illustration in rules:
         if any(term in haystack for term in terms):
-            return filename, label
-    return "DNA0001.png", "GENETICS"
+            if isinstance(illustration, list):
+                return choose(illustration)
+            return illustration
+    return choose([
+        ("bioart_png/bioart-000124-dna-strand.png", "GENETICS"),
+        ("bioart_png/bioart-000519-human-anatomy.png", "HUMAN ANATOMY"),
+        ("bioart_png/bioart-000756-rare-gene.png", "GENETICS"),
+        ("bioart_png/bioart-000173-generic-immune-cell.png", "CELL"),
+    ])
 
 
 def compendium_url(context: dict[str, Any] | None) -> str:
@@ -311,7 +370,9 @@ def list_diseases(query: str = "", offset: int = 0, limit: int = 100) -> dict[st
         total = conn.execute(f"SELECT COUNT(*) FROM disease{conditions}", params).fetchone()[0]
         selected = [id_col, name_col] + (["orpha_code"] if "orpha_code" in columns else [])
         rows = conn.execute(
-            f"SELECT {', '.join(selected)} FROM disease{conditions} ORDER BY {name_col} COLLATE NOCASE, {id_col} LIMIT ? OFFSET ?",
+            f"SELECT {', '.join(selected)} FROM disease{conditions} "
+            f"ORDER BY CASE WHEN substr({name_col}, 1, 1) GLOB '[A-Za-z]' THEN 0 ELSE 1 END, "
+            f"{name_col} COLLATE NOCASE, {id_col} LIMIT ? OFFSET ?",
             [*params, limit, offset],
         ).fetchall()
     finally:

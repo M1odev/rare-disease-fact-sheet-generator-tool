@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import gzip
+from html import escape
 import json
 import os
 import re
@@ -45,7 +46,14 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         path = unquote(urlparse(self.path).path)
         if path == "/" or path == "/review":
-            body = REVIEW_HTML.encode()
+            page = REVIEW_HTML.replace(
+                "__DEFAULT_PROVIDER_URL__",
+                escape(os.environ.get("AI_SERVER_URL", "https://api.openai.com/v1"), quote=True),
+            ).replace(
+                "__DEFAULT_MODEL_NAME__",
+                escape(os.environ.get("AI_TEXT_MODEL", "gpt-4o-mini"), quote=True),
+            )
+            body = page.encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; frame-src 'self' blob:; object-src 'self'; base-uri 'none'")
@@ -115,6 +123,9 @@ class Handler(BaseHTTPRequestHandler):
                     instructions=str(payload.get("instructions", "")),
                     force=bool(payload.get("force_regenerate", False)),
                     api_key=str(payload.get("api_key", "")).strip() or None,
+                    api_base_url=str(payload.get("api_base_url", "")).strip() or None,
+                    model_name=str(payload.get("model_name", "")).strip() or None,
+                    theme=payload.get("theme"),
                 )
                 self.send_json(result, 201 if not result["cache_hit"] else 200)
             except (ValueError, json.JSONDecodeError) as exc:
@@ -136,6 +147,9 @@ class Handler(BaseHTTPRequestHandler):
                     disease=current["disease_name"], sources=current["sources"],
                     content=payload.get("content"), instructions=str(payload.get("instructions", "")),
                     force=True, api_key=str(payload.get("api_key", "")).strip() or None,
+                    api_base_url=str(payload.get("api_base_url", "")).strip() or None,
+                    model_name=str(payload.get("model_name", "")).strip() or None,
+                    theme=payload.get("theme"),
                 )
                 self.send_json(result, 201)
             except (ValueError, json.JSONDecodeError) as exc:

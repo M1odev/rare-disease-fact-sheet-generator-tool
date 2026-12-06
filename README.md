@@ -9,15 +9,15 @@ A standalone catalog and shared fact-sheet review site. Users can search the com
 - Generate a missing sheet or regeneration using a key entered in the browser. The key stays in that tab's session storage and is used for the model request; it is not written to the sheet database.
 - Edit the four sections, add regeneration instructions, inspect prior versions and sources, and record a human review.
 - Switch between light and dark themes.
+- Give each generated sheet a model-selected pastel background theme, saved with that version. The tint applies to the page background only; the illustration keeps its original colors.
 
 All sheets generated on one running instance are shared with its users. Mount persistent storage for `fact_sheets/` so generated PDFs, history, and review decisions survive restarts. Serve the site over HTTPS when it is reachable outside your computer, since BYOK keys are sent to the app server to make the model request.
 
 ## Run locally
 
     python3 -m venv .venv
-    . .venv/bin/activate
-    pip install -r requirements.txt
-    python app.py
+    .venv/bin/python -m pip install -r requirements.txt
+    .venv/bin/python app.py
 
 Open http://127.0.0.1:8010. On first start, the app unpacks the bundled `data/rare_disease_db.sqlite.gz` into the local data directory. Set `FACTSHEET_DISEASE_DB` to a different SQLite path if desired. The compact bundle contains all disease rows and the linked synonyms, genes, and advocacy records used by the generator. It keeps disease trial summary fields, but omits the full clinical-trial table to keep the standalone bundle small.
 
@@ -43,15 +43,19 @@ The app reads standard process environment variables. Export settings in your sh
 
 Users supply their own key in the page for new sheets and regenerations. Use HTTPS for deployments that accept user keys.
 
+The sidebar's **Provider settings** let each user choose an OpenAI-compatible HTTPS API base URL and model ID. The defaults use OpenAI; for OpenRouter, enter `https://openrouter.ai/api/v1` and a model ID available to that account. The key, endpoint, and model stay in the current browser tab's session storage. Generation sends the key and disease details to the selected endpoint, so users should enter a provider URL they trust.
+
 ## Endpoints
 
 - `GET /` — catalog and review site
 - `GET /api/diseases?q=&offset=&limit=` — paged catalog search (maximum 100 rows per request)
-- `POST /api/diseases/{disease_id}/sheet` — return cached sheet or generate a new one; accepts `api_key`, `force_regenerate`, and `instructions`
+- `POST /api/diseases/{disease_id}/sheet` — return cached sheet or generate a new one; accepts `api_key`, `api_base_url`, `model_name`, `theme`, `force_regenerate`, and `instructions`
 - `GET /api/sheets/{slug}/history` — versions
 - `GET /api/sheets/{slug}/version/{version_id}` — selected version
 - `GET /api/sheets/{slug}/pdf/{version_id}` — PDF preview
-- `POST /api/sheets/{slug}/regenerate` — create a new unreviewed version
+- `POST /api/sheets/{slug}/regenerate` — create a new unreviewed version; accepts `api_key`, `api_base_url`, and `model_name`
 - `POST /api/sheets/{slug}/review` — save human review status
+
+Model-drafted sheets receive a subtle tint selected from the disease context and a controlled pastel palette. The selected theme and color are stored on each version so cache hits and prior versions retain their original appearance. When supplied copy bypasses the model, the generator uses a stable disease-based tint unless a theme is explicitly supplied.
 
 The RAG agent integration remains on the [`agent-tool` branch](https://github.com/M1odev/rare-disease-fact-sheet-tool/tree/agent-tool). This `main` branch is the standalone review site.

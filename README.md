@@ -27,7 +27,7 @@ The branch-specific agent endpoint is optional. Both branches can run as the sta
 ## Requirements
 
 - Python 3.10 or later
-- A compatible OpenAI API key configured as a server-side secret for generation. The standalone demo also uses an access code to protect generation and review changes.
+- A compatible OpenAI API key for generating or regenerating sheets. The review site accepts a key in the browser. The `agent-tool` endpoint uses a server-side key and access token.
 - Internet access from the app server to the selected model API when generating a new sheet
 
 ## Quick start
@@ -41,7 +41,7 @@ python app.py
 
 Open <http://127.0.0.1:8010>. On first launch, the compressed database bundle at `data/rare_disease_db.sqlite.gz` is expanded to `data/rare_disease_db.sqlite`.
 
-The standalone review page does not collect an API key. It sends generation requests to the server, which uses its configured provider credentials. Use HTTPS and a private access code when sharing the demo.
+To use another provider, configure its OpenAI compatible API URL and model in **Provider settings** in the review page. The entered key and settings are kept in that browser tab's session storage. The browser sends the key to this app for the model request; the app does not save it in the sheet database. Use HTTPS when hosting the app beyond your own computer and only enter a provider URL you trust.
 
 ## Configuration
 
@@ -57,10 +57,8 @@ Configuration is read from process environment variables. Copy `.env.example` to
 | `AI_SERVER_URL` | OpenAI compatible API base URL | `https://api.openai.com/v1` |
 | `AI_TEXT_MODEL` | Default model for copy and design calls | `gpt-4o-mini` |
 | `AI_TIMEOUT_SECONDS` | Model request timeout | `120` |
-| `API_KEY` | Server-side provider key used for copy and design calls | Not set |
-| `DEMO_ACCESS_TOKEN` | Bearer code required for generation, regeneration, and review updates on the standalone app | Not set |
 
-Set `API_KEY` and `DEMO_ACCESS_TOKEN` as private environment secrets on the standalone service. Share the demo access code with invited reviewers; the provider key stays on the server. The `agent-tool` branch instead uses `API_KEY` and `FACTSHEET_TOOL_TOKEN` for its authenticated agent endpoint.
+The `agent-tool` branch also reads `API_KEY` and `FACTSHEET_TOOL_TOKEN`. Set both in the server environment. The endpoint requires `Authorization: Bearer <FACTSHEET_TOOL_TOKEN>` and uses `API_KEY` for model calls. Keep these values private.
 
 ## HTTP API
 
@@ -70,12 +68,12 @@ Both branches provide these routes:
 | --- | --- | --- |
 | `GET` | `/` | Review website |
 | `GET` | `/api/diseases?q=&offset=&limit=` | Search the disease catalog; maximum 100 results per page |
-| `POST` | `/api/diseases/{disease_id}/sheet` | Return a cached sheet or generate one; requires the demo access code |
+| `POST` | `/api/diseases/{disease_id}/sheet` | Return a cached sheet or generate one |
 | `GET` | `/api/sheets/{slug}/history` | List saved versions |
 | `GET` | `/api/sheets/{slug}/version/{version_id}` | Read a version |
 | `GET` | `/api/sheets/{slug}/pdf/{version_id}` | View or download its PDF |
-| `POST` | `/api/sheets/{slug}/regenerate` | Create a new version; requires the demo access code |
-| `POST` | `/api/sheets/{slug}/review` | Save human review status; requires the demo access code |
+| `POST` | `/api/sheets/{slug}/regenerate` | Create a new version |
+| `POST` | `/api/sheets/{slug}/review` | Save human review status |
 
 The `agent-tool` branch additionally provides:
 

@@ -31,7 +31,7 @@ The script writes `data/rare_disease_compact.sqlite` and `data/rare_disease_db.s
 
 ## Configuration
 
-Copy `.env.example` to `.env` if you want settings in a local environment loader. The app reads standard process environment variables.
+The app reads standard process environment variables. Export settings in your shell or set them in the hosting platform before starting the service.
 
 - `AI_SERVER_URL` — OpenAI-compatible chat completions base URL. Defaults to OpenAI.
 - `AI_TEXT_MODEL` — model name. Defaults to `gpt-4o-mini`.
